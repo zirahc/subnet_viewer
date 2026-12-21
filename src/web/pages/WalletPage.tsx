@@ -6,7 +6,7 @@ import { IconActivity, IconExternal, IconPlus, IconRefresh, IconWallet } from '.
 import { ExposureBars } from '../components/ops/ExposureBars';
 import { FeedExport } from '../components/ops/FeedExport';
 import { FeedFilters } from '../components/ops/FeedFilters';
-import { feedParams, parseFeedParams } from '../components/ops/feedFilter';
+import { feedParams, parseFeedParams, WALLET_FEED_FILTER } from '../components/ops/feedFilter';
 import type { FeedContext, FeedFilter } from '../components/ops/feedFilter';
 import { FeedList } from '../components/ops/FeedList';
 import feedCss from '../components/ops/Feed.module.css';
@@ -15,21 +15,23 @@ import { PositionsTable } from '../components/ops/PositionsTable';
 import { addressProblemText, checkAddress } from '../components/ops/ss58';
 import { useFeed } from '../components/ops/useFeed';
 import { NotifyToggle, UntrackButton } from '../components/ops/WalletActions';
-import { FlowWords } from '../components/ops/WalletCard';
+import { FlowWords, LastSeenNone } from '../components/ops/WalletCard';
 import { WalletLabel } from '../components/ops/WalletLabel';
 import { trackWallets } from '../components/ops/walletOps';
 import css from '../components/ops/Wallets.module.css';
 import { SubnetChip } from '../components/SubnetChip';
-import { Age, Badge, Button, Card, EmptyState, Loading, PageHeader, StatTile } from '../components/ui';
+import { Age, Badge, Button, Card, cx, EmptyState, Loading, PageHeader, StatTile } from '../components/ui';
 import { api } from '../lib/api';
-import { fmtPct, fmtTao, fmtUsd, shortAddr } from '../lib/format';
+import { coverageLabel, sameCoverage, windowCoverage } from '../lib/coverage';
+import { fmtPct, fmtTao, fmtUsd, initialsOf, shortAddr } from '../lib/format';
 import { useDocumentTitle, useFetch, useMoney, useTrackedWallet, useTrackedWallets, useTxContext } from '../lib/hooks';
 import { explorer, EXPLORER_NAME, routes, SECOND_EXPLORER_NAME, secondExplorer } from '../lib/links';
 import { toast } from '../lib/notify';
 import { usePrefs } from '../lib/prefs';
-import { updateConfig, useTaoUsd } from '../lib/store';
+import { updateConfig, useStore, useTaoUsd } from '../lib/store';
 
 const REFRESH_MS = 60_000;
+const DAY_MS = 86_400_000;
 
 function safeDecode(s: string): string {
   try {
@@ -53,13 +55,28 @@ function safeLink(raw: string | null, host?: string): string | null {
 }
 
 function Identity({ identity }: { identity: AccountIdentity }) {
+  const { walletImages } = usePrefs();
   const [imageOk, setImageOk] = useState(true);
   const image = identity.image && /^https:\/\//i.test(identity.image.trim()) ? identity.image.trim() : null;
   const site = safeLink(identity.url);
   const github = safeLink(identity.github, 'github.com');
+  // The image's host is chosen by the wallet's owner: initials unless the viewer allows other sites.
+  const initials = initialsOf(identity.name);
   return (
     <div className={css.identity}>
-      {image && imageOk && <img className={css.avatar} src={image} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setImageOk(false)} />}
+      {image && imageOk && walletImages ? (
+        <img className={css.avatar} src={image} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setImageOk(false)} />
+      ) : (
+        initials !== null && (
+          <span
+            className={cx(css.avatar, css.avatarInitials)}
+            aria-hidden="true"
+            title={image && !walletImages ? 'Identity image not loaded (Settings → Display → Load images from other sites)' : undefined}
+          >
+            {initials}
+          </span>
+        )
+      )}
       <div className={css.identityText}>
         {identity.name && <strong>{identity.name}</strong>}
         {identity.description && <p className="t-muted">{identity.description}</p>}
@@ -86,12 +103,15 @@ function Overview({ data, refreshing }: { data: AccountDetail; refreshing: boole
   const { currency } = usePrefs();
   const taoUsd = useTaoUsd();
   const rows = useMemo(() => positionRows(data.positions, data.totalValueTao), [data]);
-  const exit = useMemo(() => exitTotal(rows, data.freeTao), [rows, data.freeTao]);
+  const exit = useMemo(() => exitTotal(rows, data), [rows, data]);
   const bars = useMemo(() => exposureBars(data.positions), [data.positions]);
   const total = data.totalValueTao;
   const other = currency === 'usd' ? fmtTao(total) : taoUsd !== null ? fmtUsd(total * taoUsd) : null;
-  const haircut = total > 0 ? Math.max(0, 1 - exit.exitTao / total) : 0;
   const a = data.activity;
+  // The index may not reach back the whole window: label what the sums cover.
+  const indexOldestTs = useStore((st) => st.status?.indexer.oldestTs ?? null);
+  const day = windowCoverage({ windowMs: DAY_MS, now: data.fetchedAt, coveredFrom: a.coveredFrom24h, complete: a.complete24h, indexOldestTs });
+  const week = windowCoverage({ windowMs: 7 * DAY_MS, now: data.fetchedAt, coveredFrom: a.coveredFrom7d, complete: a.complete7d, indexOldestTs });
 
   return (
     <>
@@ -104,19 +124,29 @@ function Overview({ data, refreshing }: { data: AccountDetail; refreshing: boole
             </div>
             <div className={css.heroSub}>
               {other && <span>{other}</span>}
-              <span title="Free balance plus what selling every position now would return, after slippage and fees">
+              <span
+                title={`Free balance plus what selling every position now would return, after slippage and fees. Reserved TAO${
+                  exit.lockedValueTao > 0 ? ' and locked alpha are' : ' is'
+                } not included and not counted as a loss.${exit.approximate ? ' Approximate: some pools are valued at the spot price.' : ''}`}
+              >
                 Exit now {exit.approximate ? '≈ ' : ''}
-                {fmtTao(exit.exitTao)} ({fmtPct(haircut)} haircut)
+                {fmtTao(exit.exitTao)} ({fmtPct(exit.haircut)} haircut)
               </span>
+              {exit.lockedValueTao > 0 && (
+                <span title="Locked alpha and lending collateral cannot be sold now; valued at the spot price">
+                  Locked {fmtTao(exit.lockedValueTao)} (not sellable now)
+                </span>
+              )}
             </div>
           </div>
           <div className="grid-stats">
             <StatTile label="Free" value={fmtTao(data.freeTao)} />
             <StatTile label="Reserved" value={fmtTao(data.reservedTao)} />
             <StatTile label="Staked" value={fmtTao(data.stakedValueTao)} hint={`${data.positions.length} position${data.positions.length === 1 ? '' : 's'}`} />
-            <StatTile label="Trades 24h" value={<FlowWords buy={a.buyTao24h} sell={a.sellTao24h} />} />
-            <StatTile label="Trades 7d" value={<FlowWords buy={a.buyTao7d} sell={a.sellTao7d} />} />
-            <StatTile label="Last active" value={a.lastSeen === null ? '—' : <Age ts={a.lastSeen} suffix />} />
+            {/* While the index is younger than a day both windows cover the same period: one figure. */}
+            {!sameCoverage(day, week) && <StatTile label={`Trades ${coverageLabel('24h', day)}`} value={<FlowWords buy={a.buyTao24h} sell={a.sellTao24h} />} />}
+            <StatTile label={`Trades ${coverageLabel('7d', week)}`} value={<FlowWords buy={a.buyTao7d} sell={a.sellTao7d} />} />
+            <StatTile label="Last active" value={a.lastSeen === null ? <LastSeenNone indexOldestTs={indexOldestTs} /> : <Age ts={a.lastSeen} suffix />} />
           </div>
           {(data.identity || data.ownerOf.length > 0) && (
             <div className={css.identityRow}>
@@ -134,7 +164,7 @@ function Overview({ data, refreshing }: { data: AccountDetail; refreshing: boole
         </div>
       </Card>
       <div className={css.columns}>
-        <Card title="Positions" subtitle="Exit is what selling the whole position would return now" flush refreshing={refreshing}>
+        <Card title="Positions" subtitle="Exit is what selling the position's sellable alpha would return now" flush refreshing={refreshing}>
           {rows.length > 0 ? <PositionsTable rows={rows} /> : <EmptyState compact title="No stake positions" />}
         </Card>
         <Card>
@@ -148,8 +178,11 @@ function Overview({ data, refreshing }: { data: AccountDetail; refreshing: boole
 function Activity({ address }: { address: string }) {
   const [params, setParams] = useSearchParams();
   const search = params.toString();
-  const filter = useMemo<FeedFilter>(() => ({ ...parseFeedParams(new URLSearchParams(search)), scope: 'all' }), [search]);
-  const setFilter = useCallback((next: FeedFilter) => setParams(feedParams({ ...next, scope: 'all' }), { replace: true }), [setParams]);
+  const filter = useMemo<FeedFilter>(() => ({ ...parseFeedParams(new URLSearchParams(search), WALLET_FEED_FILTER), scope: 'all' }), [search]);
+  const setFilter = useCallback(
+    (next: FeedFilter) => setParams(feedParams({ ...next, scope: 'all' }, WALLET_FEED_FILTER), { replace: true }),
+    [setParams],
+  );
   const wallets = useTrackedWallets();
   const ctx = useMemo<FeedContext>(() => ({ watchlist: new Set(), tracked: new Set(wallets.map((w) => w.address)), address }), [wallets, address]);
   const feed = useFeed(filter, ctx);
@@ -159,7 +192,7 @@ function Activity({ address }: { address: string }) {
       <div className={feedCss.feedBody}>
         <div className="stack">
           <div className={css.activityFilters}>
-            <FeedFilters value={filter} onChange={setFilter} scopes={false} whaleTao={whaleTao} />
+            <FeedFilters value={filter} onChange={setFilter} scopes={false} defaults={WALLET_FEED_FILTER} whaleTao={whaleTao} />
           </div>
           <FeedList
             feed={feed}
@@ -242,7 +275,8 @@ function WalletView({ address }: { address: string }) {
           </EmptyState>
         </Card>
       ) : (
-        <Card>
+        // About the height of the overview, so the activity below does not jump when it arrives.
+        <Card className={css.overviewLoading}>
           <Loading label="Loading balances and positions…" />
         </Card>
       )}

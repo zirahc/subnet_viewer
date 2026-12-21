@@ -21,8 +21,8 @@ const COLUMNS: ReadonlyArray<{ key: PositionSortKey; label: string; num: boolean
   { key: 'hotkey', label: 'Hotkey', num: false },
   { key: 'alpha', label: 'Alpha', num: true },
   { key: 'valueTao', label: 'Value', num: true, title: 'Alpha at the spot price' },
-  { key: 'exit', label: 'Exit', num: true, title: 'TAO received for selling the whole position now, after slippage and fees' },
-  { key: 'haircut', label: 'Haircut', num: true, title: 'Value lost to slippage and fees on exit' },
+  { key: 'exit', label: 'Exit', num: true, title: 'TAO received for selling the position now, after slippage and fees (locked alpha is not sold)' },
+  { key: 'haircut', label: 'Haircut', num: true, title: 'Share of the sold value lost to slippage and fees' },
   { key: 'share', label: 'Portfolio', num: true, title: 'Share of the total value, free balance included' },
 ];
 
@@ -73,8 +73,9 @@ export function PositionsTable({ rows }: { rows: readonly PositionRow[] }) {
               </td>
               <td className="num">{fmtTao(r.valueTao)}</td>
               <td className="num">{fmtTao(r.exit)}</td>
-              <td className="num">{r.haircut === null ? '—' : fmtPct(r.haircut)}</td>
-              <td className="num">{fmtPct(r.share)}</td>
+              {/* One precision per column, so 100.0% and 0.0% line up. */}
+              <td className="num">{r.haircut === null ? '—' : fmtPct(r.haircut, { decimals: 1 })}</td>
+              <td className="num">{fmtPct(r.share, { decimals: 1 })}</td>
             </tr>
           ))}
         </tbody>

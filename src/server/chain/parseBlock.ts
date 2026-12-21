@@ -4,7 +4,8 @@ import type { EventRecord } from '@polkadot/types/interfaces';
 import type { TxKind, TxRecord, TxSide } from '../../shared/types.js';
 import { ROOT_NETUID } from '../../shared/types.js';
 import { createLogger, errMsg } from '../log.js';
-import { bytesToStr, isModl, rao, u64f64 } from './codec.js';
+import { plainAt, type AtBlock } from './client.js';
+import { bytesToStr, cleanChainText, isModl, rao, u64f64 } from './codec.js';
 
 /**
  * Block -> normalized stake/trade records. TypeScript port of the reference
@@ -365,7 +366,7 @@ function identityName(v: unknown): string | null {
   const inner = typeof opt.isSome === 'boolean' ? (opt.isSome && typeof opt.unwrap === 'function' ? opt.unwrap() : null) : v;
   const struct = inner as { get?: (k: string) => unknown } | null;
   const name = typeof struct?.get === 'function' ? struct.get('subnetName') : undefined;
-  return name instanceof Uint8Array ? bytesToStr(name) : null;
+  return name instanceof Uint8Array ? cleanChainText(bytesToStr(name), 64) || null : null;
 }
 
 function notice(block: number, key: string, d: EventData): ChainNotice | null {
@@ -893,14 +894,17 @@ export function toTxRecords(raw: readonly RawTx[], ctx: ParseContext): TxRecord[
 
 /**
  * Fetches block `blockNumber` (canonical hash at that height), decodes it with the
- * metadata valid at that block (`api.at`), and returns API rows and notices.
+ * metadata valid at that block (`at`), and returns API rows and notices.
  * Throws when the block does not exist or its state is unavailable on `api`
  * (use ChainClient.withHistory for archive fallback).
+ *
+ * Pass ChainClient.at as `at`: with the block's runtime version known, a block
+ * costs 3 RPCs (hash, body, events) instead of 5.
  */
-export async function parseBlock(api: ApiPromise, blockNumber: number, ctx: ParseContext): Promise<ParsedBlock> {
+export async function parseBlock(api: ApiPromise, blockNumber: number, ctx: ParseContext, at: AtBlock = plainAt): Promise<ParsedBlock> {
   const hash = await api.rpc.chain.getBlockHash(blockNumber);
   if (hash.isEmpty) throw new Error(`block ${blockNumber} not found`);
-  const apiAt = await api.at(hash);
+  const apiAt = await at(api, hash.toHex(), blockNumber);
   const [signedBlock, records] = await Promise.all([api.rpc.chain.getBlock(hash), apiAt.query.system.events<Vec<EventRecord>>()]);
   const { exts, timestamp } = describeExtrinsics(signedBlock.block.extrinsics);
   const ts = timestamp ?? Number((await apiAt.query.timestamp.now<u64>()).toBigInt());

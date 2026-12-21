@@ -9,10 +9,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { FocusEvent, KeyboardEvent, PointerEvent } from 'react';
 import type { ImpactTable } from '../../../shared/types';
-import { DASH, fmtCompact, fmtPct, fmtTao } from '../../lib/format';
+import { fmtCompact, fmtTao } from '../../lib/format';
 import { useElementSize } from '../../lib/hooks';
 import { ChartFrame } from '../ChartFrame';
 import { cx, FloatingTip } from '../ui';
+import { pctAxis, pctText } from './impactAxis';
 import css from './Panels.module.css';
 import { CURVE_MIN_TAO, curveMaxTao, impactCurve, quoteForTao } from './slippage';
 import type { ImpactPoint, Pool } from './slippage';
@@ -23,19 +24,8 @@ const SIZE_TICKS = [1, 10, 100, 1000, 10_000];
 const TABLE_SIZES = [1, 10, 100, 1000, 10_000];
 const END_LABEL_GAP = 14;
 
-/** Signed percent from a percent number (the quote's unit): 1.41 → "+1.41%". */
-const pctText = (pct: number | null | undefined, decimals?: number): string =>
-  typeof pct === 'number' && Number.isFinite(pct) ? fmtPct(pct / 100, { sign: true, decimals }) : DASH;
-
 /** Trade size label: "τ1", "τ250", "τ1K", "τ10K". */
 const sizeText = (tao: number): string => `τ${fmtCompact(tao)}`;
-
-function niceStep(span: number, maxTicks = 5): number {
-  const raw = span / maxTicks;
-  const pow = 10 ** Math.floor(Math.log10(raw));
-  for (const m of [1, 2, 2.5, 5]) if (m * pow >= raw) return m * pow;
-  return 10 * pow;
-}
 
 function nearest(points: readonly ImpactPoint[], tao: number): number {
   let best = 0;
@@ -61,16 +51,12 @@ export function ImpactCurveChart({ pool, sizeTao, impact }: { pool: Pool; sizeTa
     const innerH = H - M.top - M.bottom;
     const hi = Math.max(0, ...points.map((p) => p.buyPct));
     const lo = Math.min(0, ...points.map((p) => p.sellPct));
-    const step = niceStep(hi - lo || 1);
-    const yMax = Math.ceil(hi / step) * step;
-    const yMin = Math.floor(lo / step) * step;
+    // Label precision follows the step, so a 2.5% step reads "+2.5%", not a rounded "+3%".
+    const { min: yMin, max: yMax, ticks: yTicks, decimals } = pctAxis(lo, hi);
     const x = (tao: number): number => M.left + ((Math.log10(tao) - lx0) / (lx1 - lx0)) * innerW;
     const y = (pct: number): number => M.top + ((yMax - pct) / (yMax - yMin || 1)) * innerH;
     const path = (key: 'buyPct' | 'sellPct'): string =>
       points.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(p.tao).toFixed(1)} ${y(p[key]).toFixed(1)}`).join('');
-    const yTicks: number[] = [];
-    for (let v = yMin; v <= yMax + step / 2; v += step) yTicks.push(Math.round(v / step) * step);
-    const decimals = step < 0.1 ? 2 : step < 1 ? 1 : 0;
     // End labels sit at the lines' ends, nudged apart when they would overlap.
     const last = points[n - 1];
     let yb = y(last.buyPct);

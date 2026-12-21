@@ -11,6 +11,7 @@ import type { SubnetSummary } from '../../../shared/types';
 import { ROOT_NETUID } from '../../../shared/types';
 import { DASH, fmtBlock, fmtDuration, fmtPct, fmtPrice, fmtTao, fmtUsd, isFiniteNum } from '../../lib/format';
 import { EXPLORER_NAME, explorer } from '../../lib/links';
+import { usePrefs } from '../../lib/prefs';
 import { useStore, useTaoUsd } from '../../lib/store';
 import { Address } from '../Address';
 import { IconExternal, IconGlobe, IconLink, IconSend, IconUsers } from '../icons';
@@ -75,7 +76,9 @@ export function SubnetHeader({ summary, view }: { summary: SubnetSummary; view: 
 }
 
 function SubnetLogo({ summary }: { summary: SubnetSummary }) {
-  const src = logoUrl(summary.identity);
+  // The logo's host is chosen by the subnet owner: load it only when the viewer allows it.
+  const { subnetLogos } = usePrefs();
+  const src = subnetLogos ? logoUrl(summary.identity) : null;
   const [failed, setFailed] = useState<string | null>(null);
   const symbol = summary.symbol.trim() || (summary.netuid === ROOT_NETUID ? 'τ' : 'α');
   if (src !== null && failed !== src) {
@@ -215,17 +218,20 @@ function Facts({ summary: s }: { summary: SubnetSummary }) {
           {eta !== null && s.nextEpochBlock !== null && <span className={css.factHint}> {fmtBlock(s.nextEpochBlock)} · tempo {s.tempo}</span>}
         </dd>
       </div>
-      <div className={css.fact}>
-        <dt>{s.netuid === ROOT_NETUID ? 'Last stake' : 'Last trade'}</dt>
-        <dd>
-          <Age ts={s.lastTradeAt} suffix />
-        </dd>
-      </div>
+      {/* Root has no pool trades (its stakes are listed under Stakes), so no "last trade" either. */}
       {s.netuid !== ROOT_NETUID && (
-        <div className={css.fact}>
-          <dt>Swap fee</dt>
-          <dd>{fmtPct(s.feePct / 100, { decimals: 3 })}</dd>
-        </div>
+        <>
+          <div className={css.fact}>
+            <dt>Last trade</dt>
+            <dd>
+              <Age ts={s.lastTradeAt} suffix />
+            </dd>
+          </div>
+          <div className={css.fact}>
+            <dt>Swap fee</dt>
+            <dd>{fmtPct(s.feePct / 100, { decimals: 3 })}</dd>
+          </div>
+        </>
       )}
     </dl>
   );

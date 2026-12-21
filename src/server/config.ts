@@ -28,12 +28,25 @@ export interface ServerConfig {
   /** HTTP Basic auth: when appPassword is set, every route except /api/health needs it. */
   appUser: string;
   appPassword: string | null;
+  /** Anyone may create an account (SIGNUP_OPEN, default true); MAX_USERS still applies. */
+  signupOpen: boolean;
+  /** Cap on the number of accounts (MAX_USERS, default 1000). */
+  maxUsers: number;
+  /**
+   * Behind a reverse proxy (RENDER is set, or TRUST_PROXY=1): Express trusts one hop
+   * of X-Forwarded-*, so req.ip and req.secure are the client's.
+   */
+  trustProxy: boolean;
+  /** Shared bot for every user's own Telegram chat. */
   telegramBotToken: string | null;
-  telegramChatId: string | null;
-  discordWebhookUrl: string | null;
-  /** Seeds the watchlist on an empty database, e.g. "1,4,8,64". */
+  /**
+   * Variables of the single-user version that are set but no longer read
+   * (TELEGRAM_CHAT_ID, DISCORD_WEBHOOK_URL: each user now sets their own chat and webhook).
+   */
+  ignoredEnv: string[];
+  /** The watchlist of the guest default and of new accounts (without an imported config), e.g. "1,4,8,64". */
   defaultWatchlist: number[];
-  /** Seeds tracked wallets on an empty database: "label:ss58,label2:ss58b" or "ss58,ss58b". */
+  /** Tracked wallets of the guest default and of new accounts: "label:ss58,label2:ss58b" or "ss58,ss58b". */
   defaultWallets: { label: string; address: string }[];
   /** Public base URL of this app, used for links in Telegram/Discord messages. */
   publicUrl: string | null;
@@ -69,6 +82,9 @@ function list(name: string): string[] {
   if (v === null) return [];
   return v.split(',').map((s) => s.trim()).filter(Boolean);
 }
+
+/** Read by the single-user version; each account now sets its own Telegram chat and Discord webhook. */
+const LEGACY_ENV = ['TELEGRAM_CHAT_ID', 'DISCORD_WEBHOOK_URL'] as const;
 
 export function parseNetuidList(spec: string): number[] {
   const out = new Set<number>();
@@ -108,9 +124,11 @@ export function loadConfig(): ServerConfig {
     historyBootstrapHours: int('HISTORY_BOOTSTRAP_HOURS', 168, 1, 24 * 30),
     appUser: str('APP_USER') ?? 'admin',
     appPassword: str('APP_PASSWORD'),
+    signupOpen: bool('SIGNUP_OPEN', true),
+    maxUsers: int('MAX_USERS', 1000, 0, 1_000_000),
+    trustProxy: str('RENDER') !== null || bool('TRUST_PROXY', false),
     telegramBotToken: str('TELEGRAM_BOT_TOKEN'),
-    telegramChatId: str('TELEGRAM_CHAT_ID'),
-    discordWebhookUrl: str('DISCORD_WEBHOOK_URL'),
+    ignoredEnv: LEGACY_ENV.filter((name) => str(name) !== null),
     defaultWatchlist: parseNetuidList(str('DEFAULT_WATCHLIST') ?? ''),
     defaultWallets: list('DEFAULT_WALLETS').map((item) => {
       const i = item.indexOf(':');

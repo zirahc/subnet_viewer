@@ -10,7 +10,7 @@ import { DASH, fmtPrice, isFiniteNum } from '../lib/format';
 import { useElementSize, useLocalStorage, useReducedMotion, useSubnet, useWatchlist } from '../lib/hooks';
 import { routes } from '../lib/links';
 import { usePrefs } from '../lib/prefs';
-import { useLivePrice } from '../lib/store';
+import { useLivePrice, useStore } from '../lib/store';
 import { IconPause, IconPlay } from './icons';
 import { cx, Delta, Flash, IconButton } from './ui';
 
@@ -22,7 +22,11 @@ const parsePaused = (raw: unknown): boolean | undefined => (typeof raw === 'bool
 export function TickerTape() {
   const { ticker } = usePrefs();
   const watchlist = useWatchlist();
-  if (!ticker || watchlist.length === 0) return null;
+  const configKnown = useStore((s) => s.config !== null);
+  if (!ticker) return null;
+  // Until the config (and so the watchlist) arrives, hold the row's height: the page does not jump down when it fills in.
+  if (!configKnown) return <div className="ticker" aria-hidden="true" />;
+  if (watchlist.length === 0) return null;
   return <TickerTrack items={watchlist} />;
 }
 

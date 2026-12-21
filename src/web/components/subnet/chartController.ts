@@ -4,6 +4,12 @@
  * the TAO staked on root) with the EMA reference line, and a second pane with
  * net flow or volume bars. Applies candles (incrementally for live ticks) and
  * theme colors, and reports the candle under the crosshair.
+ *
+ * Times: intraday candles are placed at their local wall-clock time (see
+ * chartTimes in candles.ts), daily candles at their UTC day. Single-sample
+ * history buckets are drawn from the previous close (drawnCandle). The
+ * library's attribution logo is off: PriceChart links TradingView in its
+ * legend instead, outside the chart's role="img" element.
  */
 import { AreaSeries, CandlestickSeries, ColorType, createChart, CrosshairMode, LastPriceAnimationMode, LineStyle, TickMarkType } from 'lightweight-charts';
 import type {
@@ -16,12 +22,13 @@ import type {
   SeriesPartialOptions,
   Time,
   TimeChartOptions,
+  UTCTimestamp,
   WhitespaceData,
 } from 'lightweight-charts';
 import type { Candle, Timeframe } from '../../../shared/types';
 import { fmtPrice, fmtTao, isFiniteNum } from '../../lib/format';
 import { cssColor } from '../../lib/theme';
-import { flowValue, fmtAxisTick, fmtBucket, tickUpdateFrom, toChartTime } from './candles';
+import { chartTimes, drawnCandle, flowValue, fmtAxisTick, fmtBucket, nextChartTime, tickUpdateFrom } from './candles';
 import type { AxisTick } from './candles';
 import { FlowBarsView, RefLine } from './chartPlugins';
 import type { FlowBarData, FlowBarsOptions } from './chartPlugins';
@@ -69,6 +76,8 @@ export class PriceChartController {
   private readonly ema: RefLine | null = null;
   private readonly setup: PriceChartSetup;
   private candles: readonly Candle[] = [];
+  /** Chart time (seconds, shifted to the shown zone) of each candle. */
+  private times: UTCTimestamp[] = [];
   /** Chart time (seconds) → candle index. */
   private index = new Map<number, number>();
   private tf: Timeframe | null = null;
@@ -78,7 +87,7 @@ export class PriceChartController {
     this.setup = setup;
     this.chart = createChart(host, {
       autoSize: true,
-      layout: { attributionLogo: true, panes: { enableResize: false } },
+      layout: { attributionLogo: false, panes: { enableResize: false } },
       rightPriceScale: { borderVisible: false },
       timeScale: {
         rightOffset: 2,
@@ -96,7 +105,7 @@ export class PriceChartController {
       handleScale: { mouseWheel: false, pinch: true, axisPressedMouseMove: true, axisDoubleClickReset: true },
       localization: {
         locale: 'en-US',
-        timeFormatter: (time: Time) => (typeof time === 'number' && this.tf !== null ? fmtBucket(time * 1000, this.tf) : ''),
+        timeFormatter: (time: Time) => this.timeLabel(time),
       },
     });
 
@@ -211,28 +220,33 @@ export class PriceChartController {
     }
 
     if (from !== null) {
+      this.times.length = candles.length;
       for (let i = from; i < candles.length; i++) {
         const c = candles[i];
-        this.index.set(toChartTime(c.t), i);
-        this.updateMain(c);
+        const time = nextChartTime(i > 0 ? this.times[i - 1] : null, c.t, tf) as UTCTimestamp;
+        this.times[i] = time;
+        this.index.set(time, i);
+        this.updateMain(i);
         const v = this.lowerValue(c);
-        if (v !== null) this.lower.update({ time: toChartTime(c.t), value: v });
+        if (v !== null) this.lower.update({ time, value: v });
       }
       return;
     }
 
-    this.index = new Map(candles.map((c, i) => [toChartTime(c.t), i]));
+    const times = chartTimes(candles, tf) as UTCTimestamp[];
+    this.times = times;
+    this.index = new Map(times.map((t, i) => [t, i]));
     if (this.bars !== null) {
-      this.bars.setData(candles.map((c): CandlestickData => ({ time: toChartTime(c.t), open: c.o, high: c.h, low: c.l, close: c.c })));
+      this.bars.setData(candles.map((_, i): CandlestickData => this.candleData(i)));
     } else if (this.area !== null) {
-      this.area.setData(candles.flatMap((c): AreaData[] => {
+      this.area.setData(candles.flatMap((c, i): AreaData[] => {
         const v = this.mainValue(c);
-        return v === null ? [] : [{ time: toChartTime(c.t), value: v }];
+        return v === null ? [] : [{ time: times[i], value: v }];
       }));
     }
-    this.lower.setData(candles.flatMap((c): FlowBarData[] => {
+    this.lower.setData(candles.flatMap((c, i): FlowBarData[] => {
       const v = this.lowerValue(c);
-      return v === null ? [] : [{ time: toChartTime(c.t), value: v }];
+      return v === null ? [] : [{ time: times[i], value: v }];
     }));
     if (refit && candles.length > 0) this.chart.timeScale().fitContent();
   }
@@ -248,7 +262,7 @@ export class PriceChartController {
       const half = (range.to - range.from) / 2;
       ts.setVisibleLogicalRange({ from: i - half, to: i + half });
     }
-    const time = toChartTime(c.t);
+    const time = this.times[i];
     this.chart.setCrosshairPosition(value, time, this.main());
     const x = ts.timeToCoordinate(time);
     return x === null ? null : { index: i, x };
@@ -277,14 +291,30 @@ export class PriceChartController {
     return this.lowerMode === 'flow' ? flowValue(c) : isFiniteNum(c.volTao) ? c.volTao : null;
   }
 
-  private updateMain(c: Candle): void {
-    const time = toChartTime(c.t);
+  /** Candlestick bar of candle `i`: single-sample buckets open at the previous close (drawnCandle). */
+  private candleData(i: number): CandlestickData {
+    const d = drawnCandle(this.candles, i);
+    return { time: this.times[i], open: d.o, high: d.h, low: d.l, close: d.c };
+  }
+
+  private updateMain(i: number): void {
     if (this.bars !== null) {
-      this.bars.update({ time, open: c.o, high: c.h, low: c.l, close: c.c });
+      this.bars.update(this.candleData(i));
       return;
     }
-    const v = this.mainValue(c);
-    if (v !== null) this.area?.update({ time, value: v });
+    const v = this.mainValue(this.candles[i]);
+    if (v !== null) this.area?.update({ time: this.times[i], value: v });
+  }
+
+  /** Crosshair label on the time axis: the hovered bucket's start (fmtBucket), from its real timestamp. */
+  private timeLabel(time: Time): string {
+    if (typeof time !== 'number' || this.tf === null) return '';
+    const i = this.index.get(time);
+    const c = i === undefined ? undefined : this.candles[i];
+    if (c !== undefined) return fmtBucket(c.t, this.tf);
+    // Not a bucket time (should not happen: the crosshair snaps to bars): print the chart time as shown on the axis.
+    const ms = time * 1000;
+    return this.tf === '1d' ? fmtAxisTick(ms, 'day') : `${fmtAxisTick(ms, 'day')}, ${fmtAxisTick(ms, 'time')}`;
   }
 
   private readonly handleCrosshair = (p: MouseEventParams<Time>): void => {

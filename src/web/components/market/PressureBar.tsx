@@ -4,7 +4,7 @@
  * (STAKE / UNSTAKE on root) carry the direction; hovering or focusing the bar
  * shows both parts with their shares.
  */
-import { fmtCompact, fmtDateTime, fmtPct, fmtTimestamp } from '../../lib/format';
+import { fmtClock, fmtCompact, fmtPct, fmtTimestamp } from '../../lib/format';
 import { useMoney } from '../../lib/hooks';
 import { cx, Tooltip } from '../ui';
 import type { Pressure } from './metrics';
@@ -20,6 +20,11 @@ export interface PressureBarProps {
 
 function trades(n: number | null): string {
   return n === null ? '' : ` · ${fmtCompact(n)} ${n === 1 ? 'trade' : 'trades'}`;
+}
+
+/** "19 buys", "1 sell": the count printed beside each amount. */
+export function countLabel(n: number, word: string): string {
+  return `${fmtCompact(n)} ${word}${n === 1 ? '' : 's'}`;
 }
 
 export function PressureBar({ pressure: p, root = false, windowLabel }: PressureBarProps) {
@@ -54,10 +59,10 @@ export function PressureBar({ pressure: p, root = false, windowLabel }: Pressure
       <div className={css.pressureFigures}>
         <span className={css.pressureBuy}>
           <span className={css.pressureWord}>{buyWord.toUpperCase()}</span> {money(p.buyTao, { compact: true })}
-          {p.buys !== null && <span className={css.pressureCount}> · {fmtCompact(p.buys)}</span>}
+          {p.buys !== null && <span className={css.pressureCount}> · {countLabel(p.buys, buyWord.toLowerCase())}</span>}
         </span>
         <span className={css.pressureSell}>
-          {p.sells !== null && <span className={css.pressureCount}>{fmtCompact(p.sells)} · </span>}
+          {p.sells !== null && <span className={css.pressureCount}>{countLabel(p.sells, sellWord.toLowerCase())} · </span>}
           {money(p.sellTao, { compact: true })} <span className={css.pressureWord}>{sellWord.toUpperCase()}</span>
         </span>
       </div>
@@ -68,8 +73,8 @@ export function PressureBar({ pressure: p, root = false, windowLabel }: Pressure
         </div>
       </Tooltip>
       {p.partialSince !== null && (
-        <p className={css.pressureNote} title={`The transaction index starts at ${fmtTimestamp(p.partialSince)}`}>
-          Partial: indexed since {fmtDateTime(p.partialSince)}
+        <p className={css.pressureNote} title={`The transaction index covers this window from ${fmtTimestamp(p.partialSince)}`}>
+          Partial: indexed since {fmtClock(p.partialSince)}
         </p>
       )}
     </div>

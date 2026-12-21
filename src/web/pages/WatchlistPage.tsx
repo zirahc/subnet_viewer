@@ -1,5 +1,6 @@
 import { useCallback, useId, useState } from 'react';
 import { Link } from 'wouter';
+import { GuestNotice } from '../components/account/GuestNotice';
 import { AddSubnets } from '../components/market/AddSubnets';
 import { UndoBar } from '../components/market/bits';
 import { QuickAdd } from '../components/market/QuickAdd';
@@ -29,6 +30,7 @@ export default function WatchlistPage() {
           </Link>
         }
       />
+      <GuestNotice />
       {ready ? (
         <>
           <div className={css.top}>

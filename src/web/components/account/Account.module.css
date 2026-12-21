@@ -1,0 +1,563 @@
+/* Accounts: sign-in / sign-up page, the top bar account control, the Settings card and guest notices. Colors come from tokens.css only. */
+
+/* ---- Sign-in and sign-up page ------------------------------------------- */
+
+/* .page is a flex column: center the card across it. */
+.authPage {
+  align-items: center;
+  padding-top: clamp(0px, 5vh, 48px);
+}
+
+.authCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  width: min(420px, 100%);
+  padding: var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-1);
+}
+
+.authHead {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.authMark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+}
+
+.authTitle {
+  font-size: 20px;
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.authSub {
+  color: var(--text-2);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.input {
+  height: 40px;
+  font-size: 14px;
+}
+
+/* Inputs at the app's control height (Settings); 44px on phones like .input. */
+.inputMd {
+  min-width: 0;
+}
+
+/* Room for the show-password button inside the input (two classes: beats the base .input padding). */
+.input.withReveal,
+.inputMd.withReveal {
+  padding-right: 44px;
+}
+
+.reveal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-2);
+}
+
+.reveal:hover {
+  background: var(--surface-2);
+  color: var(--text-1);
+}
+
+.reveal[aria-pressed="true"] {
+  color: var(--accent-ink);
+}
+
+.check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.check input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 1px 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.checkText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.checkHint {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+/* A form-level error (wrong password, too many attempts, server unreachable). */
+.formError {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--critical) 35%, var(--border));
+  border-radius: var(--radius-m);
+  background: color-mix(in srgb, var(--critical) 7%, var(--surface-1));
+  color: var(--text-1);
+}
+
+.formError:focus {
+  outline: none;
+}
+
+.formError:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.formError .sevIcon {
+  margin-top: 1px;
+}
+
+.submit {
+  height: 40px;
+  font-size: 14px;
+}
+
+.authFoot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+  color: var(--text-2);
+  text-align: center;
+}
+
+.closed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+/* ---- Top bar ------------------------------------------------------------- */
+
+.control {
+  position: relative;
+  display: inline-flex;
+}
+
+.signIn {
+  position: relative;
+}
+
+.accountButton {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 220px;
+  height: var(--ctl-h);
+  padding: 0 8px 0 4px;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--ctl-h) / 2);
+  background: var(--surface-1);
+  color: var(--text-1);
+  font-weight: 500;
+  transition: background-color var(--dur) var(--ease);
+}
+
+.accountButton:hover,
+.accountButton[aria-expanded="true"] {
+  background: var(--surface-2);
+}
+
+.avatar {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  /* The fill that keeps white initials at 4.5:1 in both themes. */
+  background: var(--accent-fill);
+  color: var(--text-on-fill);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+.avatarLarge {
+  width: 32px;
+  height: 32px;
+  font-size: 14px;
+}
+
+.accountName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chevron {
+  flex: none;
+  color: var(--text-2);
+}
+
+.popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  width: 260px;
+  max-width: calc(100vw - 16px);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-pop);
+  animation: pop-in var(--dur) var(--ease);
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .popover {
+    animation: none;
+  }
+}
+
+.popoverHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.popoverWho {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.popoverLabel {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.popoverName {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.menuList {
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  list-style: none;
+}
+
+.menuItem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-1);
+  font-weight: 500;
+  text-align: left;
+}
+
+.menuItem:hover,
+.menuItem:focus-visible {
+  background: var(--surface-2);
+  text-decoration: none;
+}
+
+.menuItem:focus-visible {
+  outline-offset: -2px;
+}
+
+.menuItem .icon {
+  color: var(--text-2);
+}
+
+/* ---- Guest notices ------------------------------------------------------- */
+
+.guestNotice {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.guestNotice .icon {
+  color: var(--text-2);
+}
+
+.dot {
+  color: var(--text-3);
+}
+
+.cta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-5);
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+  border-radius: var(--radius-l);
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface-1));
+}
+
+.ctaIcon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+}
+
+.ctaText {
+  display: flex;
+  flex: 1 1 320px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ctaTitle {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ctaBody {
+  max-width: 72ch;
+  color: var(--text-2);
+}
+
+.ctaActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* ---- Settings: account card ---------------------------------------------- */
+
+.accountBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.who {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.whoText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.whoName {
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.whoMeta {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+.sectionTitle {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: var(--space-3);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.spread {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+}
+
+/* ---- Phones and touch screens: 44px targets ------------------------------ */
+
+@media (max-width: 640px), (pointer: coarse) {
+  /* Small visual controls in the top bar keep their size; the hit area grows to 44px. */
+  .signIn::after,
+  .accountButton::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
+  }
+
+  .menuItem {
+    min-height: 44px;
+  }
+
+  .input,
+  .inputMd,
+  .submit {
+    height: 44px;
+  }
+
+  .reveal {
+    width: 40px;
+    height: 40px;
+  }
+
+  .check {
+    min-height: 44px;
+    align-items: center;
+  }
+
+  .check input {
+    width: 20px;
+    height: 20px;
+    margin: 0;
+  }
+
+  .authCard :global(.btn),
+  .accountBody :global(.btn),
+  .ctaActions :global(.btn),
+  .dialog :global(.btn) {
+    min-height: 44px;
+  }
+
+  .authFoot {
+    gap: 0;
+  }
+
+  .authFoot a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+
+  /* A taller hit area without a taller notice. */
+  .guestNotice a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    margin: -12px 0;
+  }
+}
+
+@media (max-width: 640px) {
+  /* 16px text keeps iOS from zooming into the field. */
+  .input,
+  .inputMd {
+    font-size: 16px;
+  }
+
+  .authCard {
+    padding: var(--space-4);
+  }
+
+  .accountButton {
+    width: var(--ctl-h);
+    padding: 0;
+    justify-content: center;
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .accountName,
+  .chevron {
+    display: none;
+  }
+
+  .signInText {
+    display: none;
+  }
+}

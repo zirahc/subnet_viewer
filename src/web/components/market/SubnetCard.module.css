@@ -193,12 +193,14 @@ a.title:hover .name {
   white-space: nowrap;
 }
 
+/* Hints may wrap: "111 trades since 20:44" is wider than a phone column. */
 .statHint {
   overflow: hidden;
   color: var(--text-2);
   font-size: 11px;
   font-weight: 400;
   text-overflow: ellipsis;
+  white-space: normal;
 }
 
 /* ---- Gate ---- */
@@ -281,8 +283,9 @@ a.title:hover .name {
 
 .pressureFigures {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: var(--space-2);
+  gap: 2px var(--space-2);
   font-size: 12px;
   font-weight: 500;
 }
@@ -447,6 +450,28 @@ a.title:hover .name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Touch: taller hit areas for the footer links and the size button, inside the footer's padding. */
+@media (pointer: coarse) {
+  .footLink,
+  .quoteSize {
+    position: relative;
+  }
+
+  .footLink::after,
+  .quoteSize::after {
+    position: absolute;
+    content: '';
+  }
+
+  .footLink::after {
+    inset: -8px -6px;
+  }
+
+  .quoteSize::after {
+    inset: -6px -3px;
+  }
 }
 
 @media (forced-colors: active) {

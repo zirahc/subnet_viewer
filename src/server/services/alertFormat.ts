@@ -5,7 +5,10 @@ import type { GateCrossing, LiquidityHit, PriceMoveHit, SubnetChange, TxGroup, T
 /**
  * Alert titles and bodies (plain text; the notifier escapes per channel).
  * Titles are short: "SN64 Chutes: OWNER SOLD 1,234 α (64.5 τ)". Bodies add price,
- * impact, the parties (short addresses) and an explorer link.
+ * impact, the parties (short addresses) and the block. Bodies are stored and shown
+ * in the app as they are: no URLs and nothing that goes stale (such as a block not
+ * being finalized yet); explorer links are added to pushes when they are sent.
+ * Negative numbers use the minus sign (U+2212).
  */
 
 export interface AlertText {
@@ -28,10 +31,13 @@ export function fmtPrice(p: number): string {
   return p.toLocaleString('en-US', { maximumSignificantDigits: 4 });
 }
 
-/** Fraction as a signed percent: 0.0623 -> "+6.2%". */
+/** Minus sign (U+2212) for negative values in alert text. */
+export const MINUS = '\u2212';
+
+/** Fraction as a signed percent: 0.0623 -> "+6.2%", -0.1 -> "−10.0%". */
 export function fmtChange(fraction: number, digits = 1): string {
   const pct = fraction * 100;
-  return `${pct >= 0 ? '+' : '-'}${Math.abs(pct).toFixed(digits)}%`;
+  return `${pct >= 0 ? '+' : MINUS}${Math.abs(pct).toFixed(digits)}%`;
 }
 
 export function shortAddress(address: string): string {
@@ -140,7 +146,7 @@ export function txAlertText(g: TxGroup, m: TxMatch, ctx: TxTextContext): AlertTe
   const lines: string[] = [];
   const market: string[] = [];
   if (g.price !== null) market.push(`${g.rows.length > 1 ? 'Avg price' : 'Price'} ${fmtPrice(g.price)} τ/α`);
-  if (ctx.impactPct !== null && Number.isFinite(ctx.impactPct)) market.push(`impact ≈${ctx.impactPct >= 0 ? '+' : '-'}${Math.abs(ctx.impactPct).toFixed(2)}%`);
+  if (ctx.impactPct !== null && Number.isFinite(ctx.impactPct)) market.push(`impact ≈${ctx.impactPct >= 0 ? '+' : MINUS}${Math.abs(ctx.impactPct).toFixed(2)}%`);
   if (g.poolPct !== null) market.push(`${(g.poolPct * 100).toFixed(2)}% of pool`);
   if (market.length > 0) lines.push(market.join(' · '));
 
@@ -152,13 +158,18 @@ export function txAlertText(g: TxGroup, m: TxMatch, ctx: TxTextContext): AlertTe
   if (first.originNetuid !== null && first.destNetuid !== null && first.originNetuid !== first.destNetuid) {
     lines.push(`Route SN${first.originNetuid} → SN${first.destNetuid}`);
   }
-  const meta = [`Block ${fmtBlock(g.block)}${g.final ? '' : ' (unconfirmed)'}`];
+  const meta = [`Block ${fmtBlock(g.block)}`];
   if (g.rows.length > 1) meta.push(`${g.rows.length} trades`);
   if (first.via) meta.push(`via ${first.via}`);
   if (first.shielded) meta.push('MEV-shielded');
   lines.push(meta.join(' · '));
-  lines.push(explorerTxUrl(first.block, first.extIndex));
   return { title, body: lines.join('\n') };
+}
+
+/** Explorer page of a group's (first) extrinsic, for pushed notifications. */
+export function txExplorerLink(g: TxGroup): { label: string; url: string } {
+  const first = g.rows[0];
+  return { label: first.extIndex !== null ? 'Transaction on Taostats' : 'Block on Taostats', url: explorerTxUrl(first.block, first.extIndex) };
 }
 
 export function priceMoveText(hit: PriceMoveHit, name: string): AlertText {
@@ -174,7 +185,7 @@ export function priceMoveText(hit: PriceMoveHit, name: string): AlertText {
 export function liquidityText(hit: LiquidityHit, name: string): AlertText {
   return {
     title: `${subnetLabel(hit.netuid, name)}: LIQUIDITY ${fmtChange(-hit.drop)} IN 1H`,
-    body: `Pool TAO ${fmtAmount(hit.fromTao)} τ → ${fmtAmount(hit.toTao)} τ (-${fmtAmount(hit.fromTao - hit.toTao)} τ) within an hour.\nSlippage on this subnet is higher now.`,
+    body: `Pool TAO ${fmtAmount(hit.fromTao)} τ → ${fmtAmount(hit.toTao)} τ (${MINUS}${fmtAmount(hit.fromTao - hit.toTao)} τ) within an hour.\nSlippage on this subnet is higher now.`,
   };
 }
 

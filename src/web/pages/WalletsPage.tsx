@@ -1,4 +1,5 @@
 import { useId, useState } from 'react';
+import { GuestNotice } from '../components/account/GuestNotice';
 import { copyText } from '../components/Address';
 import { IconCopy, IconUpload, IconWallet } from '../components/icons';
 import { AddWalletForm } from '../components/ops/AddWalletForm';
@@ -39,6 +40,7 @@ export default function WalletsPage() {
           </>
         }
       />
+      <GuestNotice />
       <Card title="Track a wallet">
         <AddWalletForm />
       </Card>

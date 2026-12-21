@@ -2,24 +2,28 @@ import fs from 'node:fs';
 import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
 import express, { type ErrorRequestHandler, type Express, type NextFunction, type Request, type RequestHandler, type Response } from 'express';
-import type { BootstrapPayload, ServerStatus, Timeframe } from '../../shared/types.js';
+import type { BootstrapPayload, ServerStatus, SubnetSummary, Timeframe } from '../../shared/types.js';
 import type { ChainClient } from '../chain/client.js';
 import type { ServerConfig } from '../config.js';
 import type { Db } from '../db.js';
 import { createLogger } from '../log.js';
 import { ValidationError, type ConfigStore } from '../services/configStore.js';
 import type { CompareRange, MarketService } from '../services/market.js';
-import type { NotifyChannel, Notifier } from '../services/notifier.js';
+import { LinkError } from '../services/telegramLink.js';
+import { AccountError, type UserStore } from '../services/users.js';
+import { accountInfo, accountRouter, type AccountDeps } from './accountRoutes.js';
 import { basicAuth } from './auth.js';
+import { compressJson, latestRepresentation, sendRepresentation, sendText } from './compress.js';
 import { txsToCsv } from './csv.js';
 import { DetailService } from './details.js';
+import { createInflightLimits, type InflightLimits } from './inflight.js';
 import {
   HttpError,
   badRequest,
   bodyObject,
   notFound,
-  parseAddress,
   parseEnum,
+  parseAddress,
   parseIntParam,
   parseNetuid,
   parseNumberParam,
@@ -27,6 +31,8 @@ import {
   queryParam,
   routeParam,
 } from './params.js';
+import { createAuthLimits, type AuthLimits, type RateLimiter } from './rateLimit.js';
+import { requireUser, sessionMiddleware } from './session.js';
 import type { SseHub } from './sse.js';
 
 const log = createLogger('http');
@@ -44,7 +50,11 @@ const WEB_CHECK_MS = 5_000;
 
 const TIMEFRAMES: readonly Timeframe[] = ['5m', '1h', '4h', '1d'];
 const COMPARE_RANGES: readonly CompareRange[] = ['24h', '7d', '30d'];
-const CHANNELS: readonly NotifyChannel[] = ['telegram', 'discord'];
+const UNSAFE_METHODS: ReadonlySet<string> = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
+const HSTS = 'max-age=31536000';
+
+const ACCOUNT_STATUS: Record<AccountError['code'], number> = { taken: 409, closed: 403, full: 403, busy: 503 };
 
 /** The Vite build has no inline scripts; inline styles stay allowed (style attributes, chart library styles). */
 const CSP = [
@@ -73,17 +83,25 @@ const SECURITY_HEADERS: Record<string, string> = {
 };
 
 export interface AppDeps {
-  cfg: Pick<ServerConfig, 'appUser' | 'appPassword' | 'webDir'>;
-  db: Pick<Db, 'queryTxs' | 'listAlerts' | 'markAlertsRead' | 'unreadCount' | 'clearAlerts' | 'ownerStats' | 'addressStats'>;
+  cfg: Pick<ServerConfig, 'appUser' | 'appPassword' | 'webDir' | 'trustProxy' | 'isProduction'>;
+  db: Pick<Db, 'queryTxs' | 'listAlerts' | 'markAlertsRead' | 'unreadCount' | 'clearAlerts' | 'ownerStats' | 'addressStats' | 'getMeta' | 'txCoverage'>;
   chain: Pick<ChainClient, 'ready' | 'api'>;
   market: Pick<
     MarketService,
     'getSummaries' | 'getSummary' | 'getNetwork' | 'getSnapshot' | 'getCandles' | 'compare' | 'quote' | 'ownerMap' | 'price' | 'pool'
   >;
-  config: Pick<ConfigStore, 'get' | 'replace'>;
-  notifier: Pick<Notifier, 'test'>;
-  stream: Pick<SseHub, 'handler'>;
+  config: Pick<ConfigStore, 'get' | 'guestDefault' | 'replace' | 'validate' | 'create' | 'delete'>;
+  users: AccountDeps['users'] & Pick<UserStore, 'resolveSession'>;
+  telegram: AccountDeps['telegram'];
+  notifier: AccountDeps['notifier'];
+  stream: Pick<SseHub, 'handler' | 'closeSession' | 'closeUser'>;
   status: () => ServerStatus;
+  /** Account rate limits; default: fresh in-memory limiters. */
+  limits?: AuthLimits;
+  /** Failed APP_PASSWORD logins per IP; default: 10 per 15 minutes. */
+  basicAuthLimit?: RateLimiter;
+  /** Concurrent chain-backed reads per route family; default: 2 each, 2 s wait. */
+  inflight?: InflightLimits;
 }
 
 function required(v: string | undefined, name: string): string {
@@ -96,28 +114,64 @@ function optionalTs(req: Request, name: string): number | undefined {
   return v === undefined ? undefined : parseIntParam(v, name, 0, MAX_TS);
 }
 
+/**
+ * True when a browser's Origin header names this host. Development (allowLoopback)
+ * also accepts loopback origins on loopback hosts: the Vite dev server on
+ * localhost:5173 proxies /api with changeOrigin, so Host is localhost:8080.
+ */
+export function originAllowed(origin: string, host: string | undefined, allowLoopback: boolean): boolean {
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return false; // "null" (sandboxed frames, privacy redirects) names no host of ours
+  }
+  const target = (host ?? '').toLowerCase();
+  if (url.host !== '' && url.host === target) return true;
+  return allowLoopback && LOOPBACK_HOSTS.has(url.hostname) && LOOPBACK_HOSTS.has(target.replace(/:\d+$/, ''));
+}
+
+/** CSRF defence next to SameSite=Lax: a state-changing API call from a page of another origin gets 403. */
+function originCheck(allowLoopback: boolean): RequestHandler {
+  return (req, _res, next) => {
+    const origin = req.get('origin');
+    if (UNSAFE_METHODS.has(req.method) && origin !== undefined && !originAllowed(origin, req.host, allowLoopback)) {
+      throw new HttpError(403, 'cross-origin request refused');
+    }
+    next();
+  };
+}
+
 function apiRouter(deps: AppDeps): express.Router {
-  const { db, market, config, notifier } = deps;
-  const details = new DetailService(deps.chain, market, db);
+  const { db, market, config, users } = deps;
+  const inflight = deps.inflight ?? createInflightLimits();
+  const details = new DetailService(deps.chain, market, db, inflight);
+  // the subnet list changes once per market snapshot: serialized and compressed once, then revalidated
+  const subnetList = latestRepresentation((_list: SubnetSummary[]) => String(market.getSnapshot()?.block ?? 0));
   const r = express.Router();
 
   r.use((_req, res, next) => {
     res.set('Cache-Control', 'no-store');
     next();
   });
+  r.use(compressJson());
+  r.use(originCheck(!deps.cfg.isProduction));
+  r.use(sessionMiddleware(users));
   r.use(express.json({ limit: JSON_LIMIT }));
 
   r.get('/health', (_req, res) => {
     res.json({ ok: true });
   });
 
-  r.get('/bootstrap', (_req, res) => {
+  r.get('/bootstrap', (req, res) => {
+    const user = req.user ?? null;
     const payload: BootstrapPayload = {
       status: deps.status(),
       network: market.getNetwork(),
-      config: config.get(),
+      config: user ? config.get(user.id) : config.guestDefault(),
       subnets: market.getSummaries(),
-      unreadAlerts: db.unreadCount(),
+      unreadAlerts: user ? db.unreadCount(user.id) : 0,
+      account: accountInfo(users, user),
     };
     res.json(payload);
   });
@@ -130,8 +184,8 @@ function apiRouter(deps: AppDeps): express.Router {
     res.json(market.getNetwork());
   });
 
-  r.get('/subnets', (_req, res) => {
-    res.json(market.getSummaries());
+  r.get('/subnets', async (req, res) => {
+    await sendRepresentation(req, res, subnetList(market.getSummaries()));
   });
 
   r.get('/subnets/:netuid', async (req, res) => {
@@ -153,7 +207,7 @@ function apiRouter(deps: AppDeps): express.Router {
     const side = parseEnum(required(queryParam(req, 'side'), 'side'), 'side', ['buy', 'sell'] as const);
     const amount = parseNumberParam(required(queryParam(req, 'amount'), 'amount'), 'amount', { max: MAX_QUOTE_AMOUNT, positive: true });
     details.summary(netuid);
-    const quote = await market.quote(netuid, side, amount);
+    const quote = await inflight.quote.run(() => market.quote(netuid, side, amount));
     if (!quote) throw notFound(`no pool data for subnet ${netuid}`);
     res.json(quote);
   });
@@ -178,26 +232,29 @@ function apiRouter(deps: AppDeps): express.Router {
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
     res.set('Content-Type', 'text/csv; charset=utf-8');
     res.set('Content-Disposition', `attachment; filename="subnet-viewer-txs-${stamp}.csv"`);
-    res.send(txsToCsv(page.txs));
+    sendText(req, res, txsToCsv(page.txs));
   });
 
   r.get('/accounts/:address', async (req, res) => {
     res.json(await details.account(parseAddress(routeParam(req, 'address'))));
   });
 
-  r.get('/config', (_req, res) => {
-    res.json(config.get());
+  r.get('/config', (req, res) => {
+    res.json(req.user ? config.get(req.user.id) : config.guestDefault());
   });
 
   r.put('/config', (req, res) => {
-    res.json(config.replace(req.body));
+    const user = requireUser(req);
+    res.json(config.replace(user.id, req.body));
   });
 
   r.get('/alerts', (req, res) => {
+    const user = requireUser(req);
     const limit = queryParam(req, 'limit');
     const before = queryParam(req, 'before');
     res.json(
       db.listAlerts(
+        user.id,
         limit !== undefined ? parseIntParam(limit, 'limit', 1, ALERT_PAGE_MAX) : 100,
         before !== undefined ? parseIntParam(before, 'before', 1, Number.MAX_SAFE_INTEGER) : undefined,
       ),
@@ -205,30 +262,37 @@ function apiRouter(deps: AppDeps): express.Router {
   });
 
   r.post('/alerts/read', (req, res) => {
+    const user = requireUser(req);
     const body = bodyObject(req);
     if (body.all === true) {
-      db.markAlertsRead('all');
+      db.markAlertsRead(user.id, 'all');
     } else if (Array.isArray(body.ids)) {
       const ids: unknown[] = body.ids;
       if (ids.length > MAX_READ_IDS) throw badRequest(`ids may list at most ${MAX_READ_IDS} alerts`);
       if (!ids.every((id): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0)) throw badRequest('ids must be positive integers');
-      db.markAlertsRead(ids);
+      db.markAlertsRead(user.id, ids);
     } else {
       throw badRequest('body must be {"ids": [1, 2, ...]} or {"all": true}');
     }
-    res.json({ unread: db.unreadCount() });
+    res.json({ unread: db.unreadCount(user.id) });
   });
 
-  r.delete('/alerts', (_req, res) => {
-    db.clearAlerts();
+  r.delete('/alerts', (req, res) => {
+    const user = requireUser(req);
+    db.clearAlerts(user.id);
     res.json({ ok: true });
   });
 
-  r.post('/notify/test', async (req, res) => {
-    const channel = bodyObject(req).channel;
-    if (typeof channel !== 'string') throw badRequest(`channel must be one of: ${CHANNELS.join(', ')}`);
-    res.json(await notifier.test(parseEnum(channel, 'channel', CHANNELS)));
-  });
+  r.use(
+    accountRouter({
+      users,
+      config,
+      telegram: deps.telegram,
+      notifier: deps.notifier,
+      stream: deps.stream,
+      limits: deps.limits ?? createAuthLimits(),
+    }),
+  );
 
   r.get('/stream', deps.stream.handler);
 
@@ -294,6 +358,8 @@ function staticSite(webDir: string): RequestHandler[] {
 function toHttpError(err: unknown): { status: number; message: string } {
   if (err instanceof HttpError) return { status: err.status, message: err.message };
   if (err instanceof ValidationError) return { status: 400, message: err.message };
+  if (err instanceof AccountError) return { status: ACCOUNT_STATUS[err.code], message: err.message };
+  if (err instanceof LinkError) return { status: err.code === 'unreachable' ? 503 : 409, message: err.message };
   if (typeof err === 'object' && err !== null) {
     // body-parser errors carry a type and a 4xx status
     const e = err as { type?: unknown; status?: unknown };
@@ -304,33 +370,55 @@ function toHttpError(err: unknown): { status: number; message: string } {
   return { status: 500, message: 'internal server error' };
 }
 
+/**
+ * Server-side failures in the log. An HttpError of 500 or more is an answer the code chose
+ * (not connected, still loading, busy: 503 at debug; a chain read failed: warn), logged
+ * without a stack; account and Telegram link errors are expected answers too. Anything
+ * else is a bug: error, with the stack.
+ */
+function logFailure(req: Request, err: unknown, status: number): void {
+  if (status < 500 || err instanceof AccountError || err instanceof LinkError) return;
+  const what = `${req.method} ${req.originalUrl}`;
+  if (err instanceof HttpError) {
+    if (status === 503) log.debug(`${what}: ${status} ${err.message}`);
+    else log.warn(`${what}: ${status} ${err.message}`);
+    return;
+  }
+  log.error(`${what} failed:`, err);
+}
+
 const errorHandler: ErrorRequestHandler = (err: unknown, req: Request, res: Response, next: NextFunction) => {
   if (res.headersSent) {
     next(err);
     return;
   }
   const { status, message } = toHttpError(err);
-  if (status >= 500) log.error(`${req.method} ${req.originalUrl} failed:`, err);
+  logFailure(req, err, status);
+  if (err instanceof HttpError) res.set(err.headers);
   if (req.path.startsWith('/api/') || req.path === '/api') res.status(status).json({ error: message });
   else res.status(status).type('text/plain').send(message);
 };
 
 /**
- * The HTTP app: security headers, Basic auth (when APP_PASSWORD is set; /api/health
- * stays open), the JSON API and SSE stream under /api, and the built SPA with an
- * index.html fallback for client routes.
+ * The HTTP app: security headers (HSTS on https), Basic auth (when APP_PASSWORD is
+ * set; /api/health stays open), the JSON API and SSE stream under /api (Origin
+ * check on state-changing calls, the session cookie resolved into req.user), and
+ * the built SPA with an index.html fallback for client routes. Behind a proxy
+ * (cfg.trustProxy) one hop of X-Forwarded-* is trusted for req.ip and req.secure.
  */
 export function createApp(deps: AppDeps): Express {
   const app = express();
   app.disable('x-powered-by');
+  if (deps.cfg.trustProxy) app.set('trust proxy', 1);
 
   app.use((req, res, next) => {
     res.set(SECURITY_HEADERS);
+    if (req.secure) res.set('Strict-Transport-Security', HSTS);
     const started = performance.now();
     res.on('finish', () => log.debug(`${req.method} ${req.originalUrl} ${res.statusCode} ${Math.round(performance.now() - started)} ms`));
     next();
   });
-  if (deps.cfg.appPassword) app.use(basicAuth(deps.cfg.appUser, deps.cfg.appPassword));
+  if (deps.cfg.appPassword) app.use(basicAuth(deps.cfg.appUser, deps.cfg.appPassword, deps.basicAuthLimit));
 
   app.use('/api', apiRouter(deps));
   app.use(...staticSite(deps.cfg.webDir));

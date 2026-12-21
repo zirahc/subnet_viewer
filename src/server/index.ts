@@ -4,8 +4,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ServerStatus } from '../shared/types.js';
 import { Bus } from './bus.js';
-import { ChainClient } from './chain/client.js';
+import { ChainClient, isPrunedStateError, isRateLimitError } from './chain/client.js';
 import { loadConfig, type ServerConfig } from './config.js';
+import { installConsoleFilter } from './consoleFilter.js';
 import { Db } from './db.js';
 import { createApp } from './http/app.js';
 import { SseHub } from './http/sse.js';
@@ -16,6 +17,8 @@ import { ConfigStore } from './services/configStore.js';
 import { Indexer } from './services/indexer.js';
 import { MarketService } from './services/market.js';
 import { Notifier } from './services/notifier.js';
+import { TelegramLinker } from './services/telegramLink.js';
+import { UserStore } from './services/users.js';
 
 const log = createLogger('server');
 
@@ -27,6 +30,9 @@ const SHUTDOWN_TIMEOUT_MS = 25_000;
 const DRAIN_MS = 5_000;
 /** Longer than the usual 60 s idle timeout of load balancers, so they never reuse a socket the server just closed. */
 const KEEP_ALIVE_MS = 65_000;
+const SESSION_PRUNE_MS = 3_600_000;
+/** Queued Telegram/Discord messages get this long to go out on shutdown. */
+const NOTIFY_FLUSH_MS = 5_000;
 
 /** Closes the database on a fatal error once it is open. */
 let closeDb: (() => void) | null = null;
@@ -80,19 +86,27 @@ function hosts(urls: readonly string[]): string {
     .join(', ');
 }
 
-function logSettings(cfg: ServerConfig, version: string, notify: Record<string, boolean>): void {
-  const channels = Object.entries(notify)
-    .filter(([, on]) => on)
-    .map(([name]) => name);
+function logSettings(cfg: ServerConfig, version: string, accounts: number): void {
   log.info(`Subnet Viewer ${version} (${cfg.isProduction ? 'production' : 'development'}, Node ${process.versions.node})`);
   log.info(`chain: ${hosts(cfg.wsEndpoints)}; archive: ${cfg.archiveEndpoint ? hosts([cfg.archiveEndpoint]) : 'off'}`);
   log.info(`database: ${cfg.dbFile}; web: ${cfg.webDir}`);
   log.info(
-    `auth: ${cfg.appPassword ? `on (user ${cfg.appUser})` : 'off'}; notifications: ${channels.length > 0 ? channels.join(', ') : 'none'}; public URL: ${cfg.publicUrl ?? 'not set'}`,
+    `site password: ${cfg.appPassword ? `on (user ${cfg.appUser})` : 'off'}; accounts: ${accounts} of at most ${cfg.maxUsers}, sign-up ${cfg.signupOpen ? 'open' : 'closed'}; ` +
+      `proxy headers: ${cfg.trustProxy ? 'trusted' : 'ignored'}`,
   );
+  log.info(
+    `notifications: Telegram ${cfg.telegramBotToken ? 'on (shared bot)' : 'off (TELEGRAM_BOT_TOKEN not set)'}, Discord on (each user's webhook); public URL: ${cfg.publicUrl ?? 'not set'}`,
+  );
+  if (cfg.ignoredEnv.length > 0) {
+    log.warn(
+      `${cfg.ignoredEnv.join(' and ')} ${cfg.ignoredEnv.length > 1 ? 'are' : 'is'} set but no longer used: each account sets its own Telegram chat and Discord webhook in the app`,
+    );
+  }
 }
 
 function main(): void {
+  // polkadot.js console output (RPC-CORE, API-WS, REGISTRY): debug, deduplicated warnings for the unexpected
+  installConsoleFilter({ expected: (message) => isPrunedStateError(message) || isRateLimitError(message) });
   const cfg = loadConfig();
   const version = readVersion();
   const startedAt = Date.now();
@@ -113,10 +127,22 @@ function main(): void {
   const indexer = new Indexer(chain, db, bus, market, cfg);
   indexer.start();
   const config = new ConfigStore(db, bus, cfg);
-  const notifier = new Notifier(cfg);
-  const alerts = new AlertEngine({ db, bus, config, notifier, market, publicUrl: cfg.publicUrl });
+  const users = new UserStore(db, cfg);
+  const notifier = new Notifier({ telegramBotToken: cfg.telegramBotToken, publicUrl: cfg.publicUrl });
+  const telegram = new TelegramLinker({
+    token: cfg.telegramBotToken,
+    link: (userId, chatId) => {
+      const user = users.getUser(userId);
+      if (!user) return null;
+      users.setTelegramChatId(userId, chatId);
+      notifier.clearError(userId, 'telegram');
+      return user.username;
+    },
+  });
+  telegram.start();
+  const alerts = new AlertEngine({ db, bus, config, notifier, destinations: (userId) => users.destinations(userId), market, publicUrl: cfg.publicUrl });
   alerts.start();
-  logSettings(cfg, version, notifier.channels);
+  logSettings(cfg, version, users.count());
 
   const status = (): ServerStatus => ({
     version,
@@ -131,8 +157,19 @@ function main(): void {
   const unwire = wireStream(bus, sse, () => chain.status);
   const statusTimer = setInterval(() => bus.emit('status', status()), STATUS_EVERY_MS);
   statusTimer.unref();
+  // expired sessions: deleted hourly, and their open streams closed
+  const pruneSessions = (): void => {
+    try {
+      for (const hash of users.pruneSessions()) sse.closeSession(hash);
+    } catch (e) {
+      log.error(`session prune failed: ${errMsg(e)}`);
+    }
+  };
+  pruneSessions();
+  const sessionTimer = setInterval(pruneSessions, SESSION_PRUNE_MS);
+  sessionTimer.unref();
 
-  const app = createApp({ cfg, db, chain, market, config, notifier, stream: sse, status });
+  const app = createApp({ cfg, db, chain, market, config, users, telegram, notifier, stream: sse, status });
   const server = http.createServer(app);
   server.keepAliveTimeout = KEEP_ALIVE_MS;
   server.headersTimeout = KEEP_ALIVE_MS + 1_000;
@@ -157,8 +194,10 @@ function main(): void {
     setTimeout(() => fatal('shutdown took too long; exiting'), SHUTDOWN_TIMEOUT_MS).unref();
 
     clearInterval(statusTimer);
+    clearInterval(sessionTimer);
     unwire();
     sse.close();
+    telegram.stop();
     const closed = new Promise<void>((resolve) => server.close(() => resolve()));
     server.closeIdleConnections();
     setTimeout(() => server.closeAllConnections(), DRAIN_MS).unref();
@@ -166,7 +205,7 @@ function main(): void {
     // producers first, so the alert engine sees their last events before it saves its state
     await Promise.allSettled([indexer.stop(), market.stop()]);
     alerts.stop();
-    await chain.stop().catch((e: unknown) => log.warn(`chain stop: ${errMsg(e)}`));
+    await Promise.all([notifier.flush(NOTIFY_FLUSH_MS), chain.stop().catch((e: unknown) => log.warn(`chain stop: ${errMsg(e)}`))]);
     await closed;
     db.close();
     log.info('stopped');

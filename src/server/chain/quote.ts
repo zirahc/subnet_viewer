@@ -3,6 +3,7 @@ import type { Struct, u64 } from '@polkadot/types';
 import type { INumber } from '@polkadot/types/types';
 import type { Quote } from '../../shared/types.js';
 import { createLogger, errMsg } from '../log.js';
+import { plainAt, type AtBlock } from './client.js';
 import { RAO, perquintill, rao } from './codec.js';
 
 const log = createLogger('quote');
@@ -103,7 +104,8 @@ interface BalancerState extends Struct {
  * read at `blockHash` when given (else at the best block). Reserves are read in
  * the same round trip to derive `priceAfter`. Returns null when the runtime has
  * no simulator, the simulation yields 0 (unknown netuid, failed sim) or the call
- * fails, so callers can fall back to `quoteOffline`.
+ * fails, so callers can fall back to `quoteOffline`. With a `blockHash`, pass
+ * ChainClient.at (and the block's height) as `opts` to reuse its runtime version.
  */
 export async function quoteChain(
   api: ApiPromise,
@@ -111,12 +113,13 @@ export async function quoteChain(
   side: QuoteSide,
   amount: number,
   blockHash?: string,
+  opts: { at?: AtBlock; blockNumber?: number } = {},
 ): Promise<Quote | null> {
   assertAmount(amount);
   const amountRao = BigInt(Math.round(amount * RAO));
   if (amountRao <= 0n || amountRao > U64_MAX) return null;
   try {
-    const at = blockHash ? await api.at(blockHash) : api;
+    const at = blockHash ? await (opts.at ?? plainAt)(api, blockHash, opts.blockNumber) : api;
     const swap = at.call.swapRuntimeApi;
     if (!swap?.simSwapTaoForAlpha || !swap.simSwapAlphaForTao || !swap.currentAlphaPrice) return null;
     const S = at.query.subtensorModule;

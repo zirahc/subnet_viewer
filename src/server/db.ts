@@ -25,6 +25,13 @@ export const META = {
   skippedCount: 'skippedCount',
   /** JSON { from, to, at }: the last range left unindexed after downtime longer than the backfill. */
   lastGap: 'lastGap',
+  /** JSON IndexGap[]: block ranges missing from the index, retried in the background (services/indexGaps.ts). */
+  indexGaps: 'indexGaps',
+  /**
+   * ms, hour boundary: candles before it are compacted to one row per subnet and hour
+   * (services/compaction.ts); rows written behind it move it back.
+   */
+  candlesCompactedTo: 'candlesCompactedTo',
 } as const;
 
 /**
@@ -80,7 +87,9 @@ export interface TxCoverage {
  * One 5-minute bucket of one subnet. Prices are TAO per alpha; reserves and
  * counters are the values at the last market snapshot inside the bucket (null
  * when no snapshot landed in it). The buy/sell counters are derived from the
- * transaction index (`refreshCandleCounters`).
+ * transaction index (`refreshCandleCounters`). Rows older than about 8 days are
+ * compacted: one row per subnet and hour, at the time of the hour's last bucket
+ * (services/compaction.ts).
  */
 export interface CandleRow {
   netuid: number;
@@ -123,6 +132,37 @@ export interface CandleCoverage {
 
 export type NewAlert = Omit<AlertRecord, 'id' | 'read'>;
 
+/** An account row (users table). `usernameKey` is the lowercased username (unique). */
+export interface UserRow {
+  id: number;
+  username: string;
+  usernameKey: string;
+  /** `scrypt$N$r$p$salt$hash` (see services/users.ts). */
+  passHash: string;
+  createdAt: number;
+  lastLoginAt: number | null;
+  telegramChatId: string | null;
+  discordWebhook: string | null;
+}
+
+export type NewUser = Pick<UserRow, 'username' | 'usernameKey' | 'passHash' | 'createdAt'>;
+
+/** A sign-in session; only the SHA-256 of the cookie token is stored. */
+export interface SessionRow {
+  tokenHash: string;
+  userId: number;
+  createdAt: number;
+  expiresAt: number;
+  lastSeenAt: number;
+}
+
+/** A stored user config: the parsed JSON (null when unreadable), validated by ConfigStore. */
+export interface StoredUserConfig {
+  userId: number;
+  config: unknown;
+  updatedAt: number;
+}
+
 // ---------------------------------------------------------------------------
 // Value helpers (node:sqlite returns numbers for INTEGER/REAL, strings for TEXT)
 // ---------------------------------------------------------------------------
@@ -161,6 +201,59 @@ export function parseTxId(id: string): { block: number; eventIndex: number; leg:
   const m = /^(\d{1,10})-(\d{1,6})-(\d{1,3})$/.exec(id);
   if (!m) return null;
   return { block: Number(m[1]), eventIndex: Number(m[2]), leg: Number(m[3]) };
+}
+
+/**
+ * SQL of a transaction page (Db.queryTxs): the filters of `q`, newest first, one row
+ * more than `limit` (the last parameter) to tell whether a next page exists. The
+ * ownerOnly filter is written as `is_owner = 1` so the partial owner index applies.
+ * Throws a RangeError for a malformed cursor.
+ */
+export function txQuerySql(q: TxQuery): { sql: string; params: SQLInputValue[]; limit: number } {
+  const where: string[] = [];
+  const params: SQLInputValue[] = [];
+  if (q.netuid !== undefined) {
+    where.push('netuid = ?');
+    params.push(q.netuid);
+  }
+  if (q.address !== undefined) {
+    where.push('(coldkey = ? OR dest_coldkey = ?)');
+    params.push(q.address, q.address);
+  }
+  if (q.kinds !== undefined && q.kinds.length > 0) {
+    where.push('kind IN (SELECT value FROM json_each(?))');
+    params.push(JSON.stringify(q.kinds));
+  }
+  if (q.side !== undefined) {
+    where.push('side = ?');
+    params.push(q.side);
+  }
+  const minTao = q.minTao !== undefined && Number.isFinite(q.minTao) ? q.minTao : undefined;
+  const minPoolPct = q.minPoolPct !== undefined && Number.isFinite(q.minPoolPct) ? q.minPoolPct : undefined;
+  if (minTao !== undefined && minPoolPct !== undefined) {
+    // a large trade by size or by share of its pool (the whale rule)
+    where.push('(tao >= ? OR pool_pct >= ?)');
+    params.push(minTao, minPoolPct);
+  } else if (minTao !== undefined) {
+    where.push('tao >= ?');
+    params.push(minTao);
+  } else if (minPoolPct !== undefined) {
+    where.push('pool_pct >= ?');
+    params.push(minPoolPct);
+  }
+  if (q.ownerOnly) where.push('is_owner = 1');
+  if (q.before !== undefined) {
+    const c = parseTxId(q.before);
+    if (!c) throw new RangeError(`invalid cursor "${q.before}"`);
+    // (block, event_index, leg) < cursor, with a sargable bound on block
+    where.push('block <= ? AND (block < ? OR event_index < ? OR (event_index = ? AND leg < ?))');
+    params.push(c.block, c.block, c.eventIndex, c.eventIndex, c.leg);
+  }
+  const limit = clampInt(q.limit, 1, MAX_TX_LIMIT, DEFAULT_TX_LIMIT);
+  const sql =
+    `SELECT * FROM txs${where.length > 0 ? ` WHERE ${where.join(' AND ')}` : ''} ` +
+    'ORDER BY block DESC, event_index DESC, leg DESC LIMIT ?';
+  return { sql, params: [...params, limit + 1], limit };
 }
 
 function toTx(r: Row): TxRecord {
@@ -274,6 +367,10 @@ function candleValues(c: CandleRow): SQLInputValue[] {
   ];
 }
 
+function toCounters(netuid: number, r: Row): BucketCounters {
+  return { netuid, t: num(r.t), buyTao: num(r.buy_tao), sellTao: num(r.sell_tao), buys: num(r.buys), sells: num(r.sells) };
+}
+
 function toAlert(r: Row): AlertRecord {
   return {
     id: num(r.id),
@@ -287,6 +384,29 @@ function toAlert(r: Row): AlertRecord {
     body: String(r.body),
     txId: strOrNull(r.tx_id),
     read: r.read === 1,
+  };
+}
+
+function toUser(r: Row): UserRow {
+  return {
+    id: num(r.id),
+    username: String(r.username),
+    usernameKey: String(r.username_key),
+    passHash: String(r.pass_hash),
+    createdAt: num(r.created_at),
+    lastLoginAt: numOrNull(r.last_login_at),
+    telegramChatId: strOrNull(r.telegram_chat_id),
+    discordWebhook: strOrNull(r.discord_webhook),
+  };
+}
+
+function toSession(r: Row): SessionRow {
+  return {
+    tokenHash: String(r.token_hash),
+    userId: num(r.user_id),
+    createdAt: num(r.created_at),
+    expiresAt: num(r.expires_at),
+    lastSeenAt: num(r.last_seen_at),
   };
 }
 
@@ -337,8 +457,50 @@ CREATE TABLE IF NOT EXISTS alerts (
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `;
 
+/**
+ * Accounts. Alerts become per user; the alerts recorded before accounts existed
+ * belong to no one (nobody could see them any more), so they are deleted.
+ * The legacy single-user config stays in settings ('config') but is no longer read.
+ */
+const SCHEMA_V2 = `
+CREATE TABLE users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, username_key TEXT NOT NULL UNIQUE,
+  pass_hash TEXT NOT NULL, created_at INTEGER NOT NULL, last_login_at INTEGER,
+  telegram_chat_id TEXT, discord_webhook TEXT
+);
+
+CREATE TABLE sessions (
+  token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL
+);
+CREATE INDEX sessions_user ON sessions (user_id, created_at);
+CREATE INDEX sessions_expires ON sessions (expires_at);
+
+CREATE TABLE user_configs (
+  user_id INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+  config TEXT NOT NULL, updated_at INTEGER NOT NULL
+);
+
+DELETE FROM alerts;
+ALTER TABLE alerts ADD COLUMN user_id INTEGER REFERENCES users (id) ON DELETE CASCADE;
+CREATE INDEX alerts_user_id ON alerts (user_id, id DESC);
+CREATE INDEX alerts_ts ON alerts (ts);
+`;
+
+/**
+ * Owner feed: the ownerOnly transaction queries (dashboard owner activity, the feed's
+ * owner scope) walk this partial index newest first instead of the whole table.
+ */
+const SCHEMA_V3 = `
+CREATE INDEX IF NOT EXISTS txs_owner_block ON txs (block DESC, event_index DESC, leg DESC) WHERE is_owner = 1;
+`;
+
 /** Migration i brings the schema from version i to i + 1. Append only. */
-const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [(db) => db.exec(SCHEMA_V1)];
+const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [
+  (db) => db.exec(SCHEMA_V1),
+  (db) => db.exec(SCHEMA_V2),
+  (db) => db.exec(SCHEMA_V3),
+];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -373,14 +535,40 @@ const CANDLE_NETUIDS = `
     SELECT MIN(netuid) FROM candles
     UNION ALL SELECT (SELECT MIN(netuid) FROM candles WHERE netuid > n.id) FROM n WHERE n.id IS NOT NULL)`;
 
-const BUCKET_COUNTERS_SQL = `
-  SELECT netuid, (ts / ${CANDLE_MS}) * ${CANDLE_MS} AS t,
+const COUNTER_SUMS = `
     COALESCE(SUM(CASE WHEN side = 'buy' THEN tao END), 0) AS buy_tao,
     COALESCE(SUM(CASE WHEN side = 'sell' THEN tao END), 0) AS sell_tao,
     COUNT(CASE WHEN side = 'buy' THEN 1 END) AS buys,
-    COUNT(CASE WHEN side = 'sell' THEN 1 END) AS sells
+    COUNT(CASE WHEN side = 'sell' THEN 1 END) AS sells`;
+
+/** Bucket lengths are written into the SQL: node:sqlite binds every number as REAL, and ts / step must divide integers. */
+function bucketStep(stepMs: number): number {
+  if (!Number.isSafeInteger(stepMs) || stepMs <= 0) throw new RangeError(`invalid bucket length ${stepMs}`);
+  return stepMs;
+}
+
+/** Pool-trade counters per subnet and `step` bucket for ts in [?, ?), through the time index. */
+const bucketCountersSql = (step: number): string => `
+  SELECT netuid, (ts / ${step}) * ${step} AS t, ${COUNTER_SUMS}
   FROM txs INDEXED BY txs_ts WHERE ts >= ? AND ts < ? AND ${POOL_TRADE_SQL}
-  GROUP BY netuid, (ts / ${CANDLE_MS})`;
+  GROUP BY netuid, (ts / ${step})`;
+
+const BUCKET_COUNTERS_SQL = bucketCountersSql(CANDLE_MS);
+
+/**
+ * Pool-trade counters of one subnet (?) per `step` bucket for ts in [?, ?) (the range
+ * bound twice more). Only the subnet's rows of the range are read: the (netuid, block)
+ * index is range-scanned between the blocks the time index finds at both ends (block
+ * times grow with the block number; the ts filter stays authoritative).
+ */
+const subnetCountersSql = (step: number): string => `
+  SELECT (ts / ${step}) * ${step} AS t, ${COUNTER_SUMS}
+  FROM txs INDEXED BY txs_netuid_block
+  WHERE netuid = ?
+    AND block >= (SELECT block FROM txs INDEXED BY txs_ts WHERE ts >= ? ORDER BY ts LIMIT 1)
+    AND block <= (SELECT block FROM txs INDEXED BY txs_ts WHERE ts < ? ORDER BY ts DESC LIMIT 1)
+    AND ts >= ? AND ts < ? AND ${POOL_TRADE_SQL}
+  GROUP BY ts / ${step} ORDER BY t`;
 
 /** Every fixed statement, prepared once per connection. */
 function prepareStatements(db: DatabaseSync) {
@@ -404,6 +592,7 @@ function prepareStatements(db: DatabaseSync) {
         MAX(ts) AS last_ts
       FROM txs WHERE coldkey = ? AND netuid = ? AND ts >= ?`),
     oldestTx: p('SELECT block, ts FROM txs ORDER BY block LIMIT 1'),
+    newestTx: p('SELECT block, ts FROM txs ORDER BY block DESC LIMIT 1'),
     maxTxBlock: p('SELECT MAX(block) AS block FROM txs'),
     countTxs: p('SELECT COUNT(*) AS n FROM txs'),
     pruneTxs: p('DELETE FROM txs WHERE ts < ?'),
@@ -424,6 +613,11 @@ function prepareStatements(db: DatabaseSync) {
       GROUP BY netuid, t / CAST(? AS INTEGER) ORDER BY netuid, max_t`),
     bucketsSince: p('SELECT DISTINCT t FROM candles INDEXED BY candles_t WHERE t >= ?'),
     candleCoverage: p('SELECT MIN(t) AS oldest, MAX(t) AS newest, COUNT(*) AS n, COUNT(DISTINCT t) AS buckets FROM candles'),
+    firstCandleAt: p('SELECT MIN(t) AS t FROM candles INDEXED BY candles_t WHERE t >= ?'),
+    candlesBetween: p(`${CANDLE_NETUIDS}
+      SELECT ${CANDLE_COLUMNS} FROM n JOIN candles ON candles.netuid = n.id AND candles.t >= ? AND candles.t < ?
+      ORDER BY candles.netuid, candles.t`),
+    deleteCandles: p('DELETE FROM candles WHERE netuid = ? AND t >= ? AND t < ?'),
     bucketCounters: p(BUCKET_COUNTERS_SQL),
     refreshCounters: p(`
       UPDATE candles SET buy_tao = agg.buy_tao, sell_tao = agg.sell_tao, buys = agg.buys, sells = agg.sells
@@ -433,14 +627,46 @@ function prepareStatements(db: DatabaseSync) {
     getSetting: p('SELECT value FROM settings WHERE key = ?'),
     setSetting: p('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)'),
     insertAlert: p(
-      'INSERT INTO alerts (ts, block, kind, severity, netuid, address, title, body, tx_id, read) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)',
+      'INSERT INTO alerts (user_id, ts, block, kind, severity, netuid, address, title, body, tx_id, read) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)',
     ),
-    listAlerts: p('SELECT * FROM alerts ORDER BY id DESC LIMIT ?'),
-    listAlertsBefore: p('SELECT * FROM alerts WHERE id < ? ORDER BY id DESC LIMIT ?'),
-    markRead: p('UPDATE alerts SET read = 1 WHERE id = ? AND read = 0'),
-    markAllRead: p('UPDATE alerts SET read = 1 WHERE read = 0'),
-    unreadCount: p('SELECT COUNT(*) AS n FROM alerts WHERE read = 0'),
-    clearAlerts: p('DELETE FROM alerts'),
+    listAlerts: p('SELECT * FROM alerts WHERE user_id = ? ORDER BY id DESC LIMIT ?'),
+    listAlertsBefore: p('SELECT * FROM alerts WHERE user_id = ? AND id < ? ORDER BY id DESC LIMIT ?'),
+    markRead: p('UPDATE alerts SET read = 1 WHERE id = ? AND user_id = ? AND read = 0'),
+    markAllRead: p('UPDATE alerts SET read = 1 WHERE user_id = ? AND read = 0'),
+    unreadCount: p('SELECT COUNT(*) AS n FROM alerts WHERE user_id = ? AND read = 0'),
+    clearAlerts: p('DELETE FROM alerts WHERE user_id = ?'),
+    pruneAlertsBefore: p('DELETE FROM alerts WHERE ts < ?'),
+    recentTxAlerts: p('SELECT user_id, tx_id, kind FROM alerts WHERE ts > ? AND tx_id IS NOT NULL AND user_id IS NOT NULL'),
+    alertCountsOver: p('SELECT user_id, COUNT(*) AS n FROM alerts GROUP BY user_id HAVING COUNT(*) > ?'),
+    // everything older than the user's newest `keep` alerts (the OFFSET row is the newest one to drop)
+    trimUserAlerts: p('DELETE FROM alerts WHERE user_id = ? AND id <= (SELECT id FROM alerts WHERE user_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?)'),
+    deleteUserAlerts: p('DELETE FROM alerts WHERE user_id = ?'),
+
+    insertUser: p('INSERT INTO users (username, username_key, pass_hash, created_at) VALUES (?, ?, ?, ?)'),
+    userById: p('SELECT * FROM users WHERE id = ?'),
+    userByKey: p('SELECT * FROM users WHERE username_key = ?'),
+    countUsers: p('SELECT COUNT(*) AS n FROM users'),
+    setPassHash: p('UPDATE users SET pass_hash = ? WHERE id = ?'),
+    setLastLogin: p('UPDATE users SET last_login_at = ? WHERE id = ?'),
+    setTelegramChat: p('UPDATE users SET telegram_chat_id = ? WHERE id = ?'),
+    setDiscordWebhook: p('UPDATE users SET discord_webhook = ? WHERE id = ?'),
+    deleteUser: p('DELETE FROM users WHERE id = ?'),
+
+    insertSession: p('INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_seen_at) VALUES (?, ?, ?, ?, ?)'),
+    getSession: p('SELECT * FROM sessions WHERE token_hash = ?'),
+    touchSession: p('UPDATE sessions SET expires_at = ?, last_seen_at = ? WHERE token_hash = ?'),
+    deleteSession: p('DELETE FROM sessions WHERE token_hash = ?'),
+    deleteUserSessions: p('DELETE FROM sessions WHERE user_id = ? RETURNING token_hash'),
+    deleteOtherSessions: p('DELETE FROM sessions WHERE user_id = ? AND token_hash != ? RETURNING token_hash'),
+    trimSessions: p(`
+      DELETE FROM sessions WHERE user_id = ? AND token_hash NOT IN (
+        SELECT token_hash FROM sessions WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?)
+      RETURNING token_hash`),
+    pruneSessions: p('DELETE FROM sessions WHERE expires_at <= ? RETURNING token_hash'),
+
+    listUserConfigs: p('SELECT user_id, config, updated_at FROM user_configs ORDER BY user_id'),
+    setUserConfig: p('INSERT OR REPLACE INTO user_configs (user_id, config, updated_at) VALUES (?, ?, ?)'),
+    deleteUserConfig: p('DELETE FROM user_configs WHERE user_id = ?'),
   };
 }
 
@@ -569,41 +795,8 @@ export class Db {
    * the page holds rows strictly older than it. Throws a RangeError for a malformed cursor.
    */
   queryTxs(q: TxQuery): TxPage {
-    const where: string[] = [];
-    const params: SQLInputValue[] = [];
-    if (q.netuid !== undefined) {
-      where.push('netuid = ?');
-      params.push(q.netuid);
-    }
-    if (q.address !== undefined) {
-      where.push('(coldkey = ? OR dest_coldkey = ?)');
-      params.push(q.address, q.address);
-    }
-    if (q.kinds !== undefined && q.kinds.length > 0) {
-      where.push('kind IN (SELECT value FROM json_each(?))');
-      params.push(JSON.stringify(q.kinds));
-    }
-    if (q.side !== undefined) {
-      where.push('side = ?');
-      params.push(q.side);
-    }
-    if (q.minTao !== undefined && Number.isFinite(q.minTao)) {
-      where.push('tao >= ?');
-      params.push(q.minTao);
-    }
-    if (q.ownerOnly) where.push('is_owner = 1');
-    if (q.before !== undefined) {
-      const c = parseTxId(q.before);
-      if (!c) throw new RangeError(`invalid cursor "${q.before}"`);
-      // (block, event_index, leg) < cursor, with a sargable bound on block
-      where.push('block <= ? AND (block < ? OR event_index < ? OR (event_index = ? AND leg < ?))');
-      params.push(c.block, c.block, c.eventIndex, c.eventIndex, c.leg);
-    }
-    const limit = clampInt(q.limit, 1, MAX_TX_LIMIT, DEFAULT_TX_LIMIT);
-    const sql =
-      `SELECT * FROM txs${where.length > 0 ? ` WHERE ${where.join(' AND ')}` : ''} ` +
-      'ORDER BY block DESC, event_index DESC, leg DESC LIMIT ?';
-    const rows = this.dynamic(sql).all(...params, limit + 1);
+    const { sql, params, limit } = txQuerySql(q);
+    const rows = this.dynamic(sql).all(...params);
     const txs = rows.slice(0, limit).map(toTx);
     return { txs, next: rows.length > limit ? txs[txs.length - 1].id : null };
   }
@@ -643,6 +836,11 @@ export class Db {
   txCoverage(): TxCoverage {
     const oldest = this.#s.oldestTx.get();
     return { oldestBlock: numOrNull(oldest?.block), oldestTs: numOrNull(oldest?.ts), count: num(this.#s.countTxs.get()?.n) };
+  }
+
+  /** Time of the newest stored row (null when empty). */
+  newestTxTs(): number | null {
+    return numOrNull(this.#s.newestTx.get()?.ts);
   }
 
   /** Highest block with stored rows (null when empty). Rows are committed in block order. */
@@ -713,16 +911,22 @@ export class Db {
     return { oldestT: numOrNull(r.oldest), newestT: numOrNull(r.newest), rows: num(r.n), buckets: num(r.buckets) };
   }
 
-  /** Pool-trade counters per subnet and 5-minute bucket, from the transaction index, for `from <= ts < to`. */
-  tradeCountersByBucket(from: number, to: number): BucketCounters[] {
-    return this.#s.bucketCounters.all(from, to).map((r) => ({
-      netuid: num(r.netuid),
-      t: num(r.t),
-      buyTao: num(r.buy_tao),
-      sellTao: num(r.sell_tao),
-      buys: num(r.buys),
-      sells: num(r.sells),
-    }));
+  /**
+   * Pool-trade counters per subnet and `stepMs` bucket (default 5 minutes), from the
+   * transaction index, for `from <= ts < to`.
+   */
+  tradeCountersByBucket(from: number, to: number, stepMs = CANDLE_MS): BucketCounters[] {
+    const stmt = stepMs === CANDLE_MS ? this.#s.bucketCounters : this.dynamic(bucketCountersSql(bucketStep(stepMs)));
+    return stmt.all(from, to).map((r) => toCounters(num(r.netuid), r));
+  }
+
+  /**
+   * Pool-trade counters of one subnet per `stepMs` bucket for `from <= ts < to`, oldest
+   * first (buckets without trades are absent). Reads only that subnet's rows of the range.
+   */
+  tradeCounters(netuid: number, from: number, to: number, stepMs: number): BucketCounters[] {
+    const rows = this.dynamic(subnetCountersSql(bucketStep(stepMs))).all(netuid, from, to, from, to);
+    return rows.map((r) => toCounters(netuid, r));
   }
 
   /** Recomputes the buy/sell counters of existing candles from the index for trades in `from <= ts < to`. */
@@ -734,8 +938,23 @@ export class Db {
     return this.transaction(() => Number(this.#s.pruneCandles.run(beforeTs).changes));
   }
 
+  /** Earliest bucket time at or after `ts` that holds a row (null when none). */
+  firstCandleAt(ts: number): number | null {
+    return numOrNull(this.#s.firstCandleAt.get(ts)?.t);
+  }
+
+  /** Rows of every subnet with `from <= t < to`, by netuid, then oldest first. */
+  candlesBetween(from: number, to: number): CandleRow[] {
+    return this.#s.candlesBetween.all(from, to).map(toCandle);
+  }
+
+  /** Deletes the rows of one subnet with `from <= t < to`; returns how many. */
+  deleteCandles(netuid: number, from: number, to: number): number {
+    return Number(this.#s.deleteCandles.run(netuid, from, to).changes);
+  }
+
   // -------------------------------------------------------------------------
-  // Settings (JSON values)
+  // Settings (JSON values: alert engine state; 'config' is the unused single-user config)
   // -------------------------------------------------------------------------
 
   /** Parsed JSON value of `key`; null when missing or unreadable. */
@@ -758,11 +977,11 @@ export class Db {
   }
 
   // -------------------------------------------------------------------------
-  // Alerts
+  // Alerts (every alert belongs to one user)
   // -------------------------------------------------------------------------
 
-  insertAlert(a: NewAlert): AlertRecord {
-    const r = this.#s.insertAlert.run(a.ts, a.block, a.kind, a.severity, a.netuid, a.address, a.title, a.body, a.txId);
+  insertAlert(userId: number, a: NewAlert): AlertRecord {
+    const r = this.#s.insertAlert.run(userId, a.ts, a.block, a.kind, a.severity, a.netuid, a.address, a.title, a.body, a.txId);
     return {
       id: Number(r.lastInsertRowid),
       ts: a.ts,
@@ -778,29 +997,161 @@ export class Db {
     };
   }
 
-  /** Newest first; `beforeId` pages to older alerts. */
-  listAlerts(limit = 100, beforeId?: number): AlertRecord[] {
+  /** The user's alerts, newest first; `beforeId` pages to older ones. */
+  listAlerts(userId: number, limit = 100, beforeId?: number): AlertRecord[] {
     const n = clampInt(limit, 1, MAX_ALERT_LIMIT, 100);
-    const rows = beforeId === undefined ? this.#s.listAlerts.all(n) : this.#s.listAlertsBefore.all(beforeId, n);
+    const rows = beforeId === undefined ? this.#s.listAlerts.all(userId, n) : this.#s.listAlertsBefore.all(userId, beforeId, n);
     return rows.map(toAlert);
   }
 
-  /** Marks alerts read; returns how many changed. */
-  markAlertsRead(ids: readonly number[] | 'all'): number {
+  /** Marks the user's alerts read (ids of other users are ignored); returns how many changed. */
+  markAlertsRead(userId: number, ids: readonly number[] | 'all'): number {
     return this.transaction(() => {
-      if (ids === 'all') return Number(this.#s.markAllRead.run().changes);
+      if (ids === 'all') return Number(this.#s.markAllRead.run(userId).changes);
       let changed = 0;
-      for (const id of new Set(ids)) changed += Number(this.#s.markRead.run(id).changes);
+      for (const id of new Set(ids)) changed += Number(this.#s.markRead.run(id, userId).changes);
       return changed;
     });
   }
 
-  unreadCount(): number {
-    return num(this.#s.unreadCount.get()?.n);
+  unreadCount(userId: number): number {
+    return num(this.#s.unreadCount.get(userId)?.n);
   }
 
-  clearAlerts(): void {
-    this.#s.clearAlerts.run();
+  clearAlerts(userId: number): void {
+    this.#s.clearAlerts.run(userId);
+  }
+
+  /** User, transaction id and kind of every transaction alert stored with a time after `sinceTs`. */
+  recentTxAlerts(sinceTs: number): Array<{ userId: number; txId: string; kind: AlertKind }> {
+    return this.#s.recentTxAlerts.all(sinceTs).map((r) => ({ userId: num(r.user_id), txId: String(r.tx_id), kind: String(r.kind) as AlertKind }));
+  }
+
+  /** Retention: deletes alerts older than `beforeTs`, then all but the newest `maxPerUser` of each user. Returns the number removed. */
+  pruneAlerts(beforeTs: number, maxPerUser: number): number {
+    return this.transaction(() => {
+      let removed = Number(this.#s.pruneAlertsBefore.run(beforeTs).changes);
+      for (const r of this.#s.alertCountsOver.all(maxPerUser)) {
+        const userId = num(r.user_id);
+        removed += Number(this.#s.trimUserAlerts.run(userId, userId, maxPerUser).changes);
+      }
+      return removed;
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Users
+  // -------------------------------------------------------------------------
+
+  /** Inserts an account and returns its id. Throws on a duplicate username_key (SQLite UNIQUE constraint). */
+  insertUser(u: NewUser): number {
+    return Number(this.#s.insertUser.run(u.username, u.usernameKey, u.passHash, u.createdAt).lastInsertRowid);
+  }
+
+  getUserById(id: number): UserRow | null {
+    const r = this.#s.userById.get(id);
+    return r ? toUser(r) : null;
+  }
+
+  getUserByKey(usernameKey: string): UserRow | null {
+    const r = this.#s.userByKey.get(usernameKey);
+    return r ? toUser(r) : null;
+  }
+
+  countUsers(): number {
+    return num(this.#s.countUsers.get()?.n);
+  }
+
+  setUserPassHash(id: number, passHash: string): void {
+    this.#s.setPassHash.run(passHash, id);
+  }
+
+  setUserLastLogin(id: number, ts: number): void {
+    this.#s.setLastLogin.run(ts, id);
+  }
+
+  setUserTelegramChat(id: number, chatId: string | null): void {
+    this.#s.setTelegramChat.run(chatId, id);
+  }
+
+  setUserDiscordWebhook(id: number, url: string | null): void {
+    this.#s.setDiscordWebhook.run(url, id);
+  }
+
+  /** Deletes an account with its alerts, sessions and config; returns the ended session hashes. */
+  deleteUser(id: number): string[] {
+    return this.transaction(() => {
+      this.#s.deleteUserAlerts.run(id);
+      const ended = this.#s.deleteUserSessions.all(id).map((r) => String(r.token_hash));
+      this.#s.deleteUserConfig.run(id);
+      this.#s.deleteUser.run(id);
+      return ended;
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Sessions
+  // -------------------------------------------------------------------------
+
+  insertSession(s: SessionRow): void {
+    this.#s.insertSession.run(s.tokenHash, s.userId, s.createdAt, s.expiresAt, s.lastSeenAt);
+  }
+
+  getSession(tokenHash: string): SessionRow | null {
+    const r = this.#s.getSession.get(tokenHash);
+    return r ? toSession(r) : null;
+  }
+
+  touchSession(tokenHash: string, expiresAt: number, lastSeenAt: number): void {
+    this.#s.touchSession.run(expiresAt, lastSeenAt, tokenHash);
+  }
+
+  /** True when the session existed. */
+  deleteSession(tokenHash: string): boolean {
+    return Number(this.#s.deleteSession.run(tokenHash).changes) > 0;
+  }
+
+  /** Ends every session of the user except `keepTokenHash`; returns the ended hashes. */
+  deleteOtherSessions(userId: number, keepTokenHash: string): string[] {
+    return this.#s.deleteOtherSessions.all(userId, keepTokenHash).map((r) => String(r.token_hash));
+  }
+
+  /** Keeps the user's `keep` newest sessions; returns the hashes of the ones dropped. */
+  trimSessions(userId: number, keep: number): string[] {
+    return this.#s.trimSessions.all(userId, userId, keep).map((r) => String(r.token_hash));
+  }
+
+  /** Deletes sessions that expired at or before `now`; returns their hashes. */
+  pruneSessions(now: number): string[] {
+    return this.#s.pruneSessions.all(now).map((r) => String(r.token_hash));
+  }
+
+  // -------------------------------------------------------------------------
+  // User configs (AppConfig JSON per user)
+  // -------------------------------------------------------------------------
+
+  /** Every stored config; unreadable JSON is returned as null (ConfigStore falls back to defaults). */
+  listUserConfigs(): StoredUserConfig[] {
+    return this.#s.listUserConfigs.all().map((r) => {
+      const userId = num(r.user_id);
+      let config: unknown = null;
+      try {
+        config = JSON.parse(String(r.config)) as unknown;
+      } catch (e) {
+        log.warn(`config of user ${userId} is not valid JSON, ignoring it: ${errMsg(e)}`);
+      }
+      return { userId, config, updatedAt: num(r.updated_at) };
+    });
+  }
+
+  setUserConfig(userId: number, config: unknown, updatedAt: number): void {
+    const json = JSON.stringify(config);
+    if (json === undefined) throw new TypeError(`config of user ${userId} is not JSON-serializable`);
+    this.#s.setUserConfig.run(userId, json, updatedAt);
+  }
+
+  deleteUserConfig(userId: number): void {
+    this.#s.deleteUserConfig.run(userId);
   }
 
   // -------------------------------------------------------------------------

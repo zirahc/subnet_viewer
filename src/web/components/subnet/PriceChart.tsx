@@ -3,21 +3,25 @@
  * lower pane, the slow EMA as a labelled reference line, live last candle.
  * Hover, or focus and ←/→/Home/End, shows a crosshair with a value tooltip
  * (announced for screen readers); the table view lists the candles.
+ *
+ * Intraday candles are labelled in local time, daily candles as UTC days.
+ * Buckets built from a single price sample (older bootstrapped history) say
+ * so in the tooltip and the table instead of listing an open, high and low.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FocusEvent, KeyboardEvent, ReactNode } from 'react';
 import type { Candle, SubnetSummary, Timeframe } from '../../../shared/types';
 import { ROOT_NETUID } from '../../../shared/types';
 import { errorMessage } from '../../lib/api';
-import { fmtPct, fmtPrice, fmtTao, isFiniteNum } from '../../lib/format';
+import { DASH, fmtPct, fmtPrice, fmtTao, isFiniteNum } from '../../lib/format';
 import { useLocalStorage } from '../../lib/hooks';
 import { useStore } from '../../lib/store';
 import { useThemeVersion } from '../../lib/theme';
 import { ChartFrame } from '../ChartFrame';
-import { IconChart } from '../icons';
+import { IconChart, IconExternal } from '../icons';
 import { oneOf } from '../market/persist';
 import { Button, cx, Delta, EmptyState, Loading, Segmented } from '../ui';
-import { changeOf, flowValue, fmtBucket, isTimeframe, seriesStats, TF_SPAN, TIMEFRAMES } from './candles';
+import { changeOf, flowValue, fmtBucket, isSampled, isTimeframe, seriesStats, TF_SPAN, TIMEFRAMES, timeBasis } from './candles';
 import { PriceChartController } from './chartController';
 import type { ChartHover, LowerPane, PriceMode } from './chartController';
 import css from './PriceChart.module.css';
@@ -27,6 +31,8 @@ const parseTf = (raw: unknown): Timeframe | undefined => (isTimeframe(raw) ? raw
 const parseMode = oneOf<PriceMode>(['line', 'candles']);
 const parseLower = oneOf<LowerPane>(['flow', 'volume']);
 const TABLE_ROWS = 300;
+/** lightweight-charts' attribution (its in-chart logo is off; see chartController.ts). */
+const TRADINGVIEW_URL = 'https://www.tradingview.com/';
 
 const TF_OPTIONS = TIMEFRAMES.map((t) => ({ value: t, label: t, title: `${t} candles, last ${TF_SPAN[t]}` }));
 const MODE_OPTIONS = [
@@ -78,6 +84,7 @@ export function PriceChart({ summary }: { summary: SubnetSummary }) {
 
   const candles = feed.candles;
   const n = candles.length;
+  const anySampled = useMemo(() => candles.some((_, i) => isSampled(candles, i)), [candles]);
   const symbol = summary.symbol || 'α';
   const valueOf = (c: Candle): number | null => (root ? c.taoIn : c.c);
   const fmtValue = (v: number | null): string => (root ? fmtTao(v) : fmtPrice(v, { unit: true }));
@@ -172,7 +179,7 @@ export function PriceChart({ summary }: { summary: SubnetSummary }) {
     <ChartFrame
       className={css.frame}
       title={root ? 'Root stake' : 'Price'}
-      subtitle={`${feed.tf} candles · last ${TF_SPAN[feed.tf]} · UTC${root ? '' : ' · live'}`}
+      subtitle={`${feed.tf} candles · last ${TF_SPAN[feed.tf]} · ${timeBasis(feed.tf)}${root ? '' : ' · live'}`}
       refreshing={feed.switching}
       empty={empty}
       actions={
@@ -185,7 +192,7 @@ export function PriceChart({ summary }: { summary: SubnetSummary }) {
           </Button>
         </>
       }
-      legend={<Legend root={root} mode={mode} lower={lower} ema={root ? null : summary.emaPrice} />}
+      legend={<Legend root={root} mode={mode} lower={lower} ema={root ? null : summary.emaPrice} sampled={anySampled} />}
       table={() => <CandleTable candles={candles} tf={feed.tf} root={root} lower={lower} symbol={symbol} />}
     >
       <div
@@ -200,7 +207,15 @@ export function PriceChart({ summary }: { summary: SubnetSummary }) {
         <div ref={setHost} className={css.canvas} />
         {hovered !== undefined && hover !== null && (
           <div className={cx(css.tip, flip && css.tipFlip)} style={{ left: hover.x }} aria-hidden="true">
-            <CandleTip candle={hovered} prev={candles[hover.index - 1]} tf={feed.tf} root={root} mode={mode} lower={lower} />
+            <CandleTip
+              candle={hovered}
+              prev={candles[hover.index - 1]}
+              sampled={isSampled(candles, hover.index)}
+              tf={feed.tf}
+              root={root}
+              mode={mode}
+              lower={lower}
+            />
           </div>
         )}
       </div>
@@ -233,6 +248,7 @@ function SignedFlow({ tao }: { tao: number | null }) {
 function CandleTip({
   candle: c,
   prev,
+  sampled,
   tf,
   root,
   mode,
@@ -240,6 +256,8 @@ function CandleTip({
 }: {
   candle: Candle;
   prev: Candle | undefined;
+  /** A single-sample bucket (isSampled): no open, high or low to list. */
+  sampled: boolean;
   tf: Timeframe;
   root: boolean;
   mode: PriceMode;
@@ -248,9 +266,17 @@ function CandleTip({
   const change = root ? changeOf(prev?.taoIn, c.taoIn) : changeOf(prev?.c ?? c.o, c.c);
   return (
     <>
-      <div className={css.tipTime}>{fmtBucket(c.t, tf)}</div>
+      <div className={css.tipTime}>
+        {fmtBucket(c.t, tf)}
+        {tf === '1d' && ' · UTC day'}
+      </div>
       {root ? (
         <TipRow label="Root stake">{fmtTao(c.taoIn)}</TipRow>
+      ) : mode === 'candles' && sampled ? (
+        <>
+          <TipRow label="Price">{fmtPrice(c.c, { unit: true })}</TipRow>
+          <div className={css.tipNote}>Sampled once in this bucket: no range inside it. The body starts at the previous close.</div>
+        </>
       ) : mode === 'candles' ? (
         <>
           <TipRow label="Open">{fmtPrice(c.o)}</TipRow>
@@ -280,7 +306,20 @@ function CandleTip({
   );
 }
 
-function Legend({ root, mode, lower, ema }: { root: boolean; mode: PriceMode; lower: LowerPane; ema: number | null }) {
+function Legend({
+  root,
+  mode,
+  lower,
+  ema,
+  sampled,
+}: {
+  root: boolean;
+  mode: PriceMode;
+  lower: LowerPane;
+  ema: number | null;
+  /** Some candles are single-sample buckets (older, bootstrapped history). */
+  sampled: boolean;
+}) {
   return (
     <>
       {root ? (
@@ -303,6 +342,7 @@ function Legend({ root, mode, lower, ema }: { root: boolean; mode: PriceMode; lo
             <span className={cx(css.candleKey, css.candleDown)} />
             Down candle (solid)
           </span>
+          {sampled && <span className="legend-item">No wicks: older history, sampled once per candle</span>}
         </>
       )}
       {ema !== null && (
@@ -328,6 +368,10 @@ function Legend({ root, mode, lower, ema }: { root: boolean; mode: PriceMode; lo
           Volume (TAO)
         </span>
       )}
+      <a className={css.attribution} href={TRADINGVIEW_URL} target="_blank" rel="noopener noreferrer">
+        Charts by TradingView
+        <IconExternal size={12} />
+      </a>
     </>
   );
 }
@@ -346,17 +390,19 @@ function CandleTable({
   symbol: string;
 }) {
   const start = Math.max(0, candles.length - TABLE_ROWS);
-  const rows: Array<{ c: Candle; prev: Candle | undefined }> = [];
-  for (let i = candles.length - 1; i >= start; i--) rows.push({ c: candles[i], prev: candles[i - 1] });
+  const rows: Array<{ c: Candle; prev: Candle | undefined; sampled: boolean }> = [];
+  for (let i = candles.length - 1; i >= start; i--) rows.push({ c: candles[i], prev: candles[i - 1], sampled: !root && isSampled(candles, i) });
+  const daily = tf === '1d';
   return (
     <>
       <table className="tbl">
         <caption className="sr-only">
-          {root ? 'Root stake' : `Price in TAO per ${symbol}`} by {tf} candle, newest first, times in UTC
+          {root ? 'Root stake' : `Price in TAO per ${symbol}`} by {tf} candle, newest first, {daily ? 'by UTC day' : 'times in your local time zone'}.
+          {!root && ' Candles sampled once in their bucket have no open, high or low.'}
         </caption>
         <thead>
           <tr>
-            <th scope="col">Time (UTC)</th>
+            <th scope="col">{daily ? 'Day (UTC)' : 'Time'}</th>
             {root ? (
               <th scope="col" className="num">
                 Root stake
@@ -392,11 +438,21 @@ function CandleTable({
           </tr>
         </thead>
         <tbody>
-          {rows.map(({ c, prev }) => (
+          {rows.map(({ c, prev, sampled }) => (
             <tr key={c.t}>
-              <td className="t-muted">{fmtBucket(c.t, tf)}</td>
+              <td className="t-muted">
+                {fmtBucket(c.t, tf)}
+                {sampled && <span className={css.sampledMark}> · sampled</span>}
+              </td>
               {root ? (
                 <td className="num">{fmtTao(c.taoIn)}</td>
+              ) : sampled ? (
+                <>
+                  <td className="num t-muted">{DASH}</td>
+                  <td className="num t-muted">{DASH}</td>
+                  <td className="num t-muted">{DASH}</td>
+                  <td className="num">{fmtPrice(c.c)}</td>
+                </>
               ) : (
                 <>
                   <td className="num">{fmtPrice(c.o)}</td>

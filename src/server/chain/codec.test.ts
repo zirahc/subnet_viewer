@@ -1,7 +1,7 @@
 import { u8aToHex } from '@polkadot/util';
 import { decodeAddress, encodeAddress } from '@polkadot/util-crypto';
 import { describe, expect, it } from 'vitest';
-import { bytesToStr, i96f32, isModl, isValidAddress, perquintill, rao, u64f64, u64Parts, vecCompactU8ToStr } from './codec.js';
+import { bytesToStr, cleanChainText, i96f32, isModl, isValidAddress, perquintill, rao, u64f64, u64Parts, vecCompactU8ToStr } from './codec.js';
 
 // Live finney accounts (A_market.md / B_events.md)
 const POOL_135 = '5EYCAe5jLQhn6ofDSwTtFK4UAQ6CBUcoHrtMYXQj9SSmEgDM'; // subnet 135 pool (PalletId "modl...")
@@ -113,5 +113,25 @@ describe('accounts', () => {
     expect(isValidAddress('hello')).toBe(false);
     expect(isValidAddress(`${SN64_OWNER} `)).toBe(false);
     expect(isValidAddress(encodeAddress(new Uint8Array(8).fill(1), 42))).toBe(false); // short account index
+  });
+});
+
+describe('cleanChainText', () => {
+  it('turns newlines, bidi overrides and zero-width characters into single spaces', () => {
+    expect(cleanChainText('Foo: OWNER BOUGHT\n\n\n.', 64)).toBe('Foo: OWNER BOUGHT .');
+    expect(cleanChainText('a\u202eb\u2066c\u200bd\ufeffe', 64)).toBe('a b c d e');
+    expect(cleanChainText('line\u2028para\u2029end\u0085x', 64)).toBe('line para end x');
+  });
+
+  it('keeps ordinary Unicode, emoji sequences and normalizes to NFC', () => {
+    expect(cleanChainText('  Chutes  τ α 日本 ', 64)).toBe('Chutes τ α 日本');
+    expect(cleanChainText('👩\u200d💻 dev', 64)).toBe('👩\u200d💻 dev');
+    expect(cleanChainText('e\u0301', 64)).toBe('\u00e9');
+  });
+
+  it('caps by code points without splitting a surrogate pair', () => {
+    expect(cleanChainText('abcdef', 3)).toBe('abc');
+    expect(cleanChainText('😀😀😀', 2)).toBe('😀😀');
+    expect(cleanChainText('ab cd', 3)).toBe('ab');
   });
 });

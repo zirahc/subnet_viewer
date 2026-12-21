@@ -20,6 +20,7 @@ const pageLoaders = {
   wallet: () => import('./pages/WalletPage'),
   alerts: () => import('./pages/AlertsPage'),
   settings: () => import('./pages/SettingsPage'),
+  auth: () => import('./pages/AuthPage'),
 };
 
 const DashboardPage = lazy(pageLoaders.dashboard);
@@ -31,6 +32,7 @@ const WalletsPage = lazy(pageLoaders.wallets);
 const WalletPage = lazy(pageLoaders.wallet);
 const AlertsPage = lazy(pageLoaders.alerts);
 const SettingsPage = lazy(pageLoaders.settings);
+const AuthPage = lazy(pageLoaders.auth);
 
 function preloadPages(): () => void {
   const load = (): void => {
@@ -79,6 +81,12 @@ export function App() {
           </Route>
           <Route path="/settings">
             <SettingsPage />
+          </Route>
+          <Route path={routes.signIn}>
+            <AuthPage mode="signin" />
+          </Route>
+          <Route path={routes.signUp}>
+            <AuthPage mode="signup" />
           </Route>
           <Route>
             <NotFound />

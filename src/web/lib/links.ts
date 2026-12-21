@@ -47,4 +47,33 @@ export const routes = {
   wallet: (address: string): string => `/wallet/${encodeURIComponent(address)}`,
   alerts: '/alerts',
   settings: '/settings',
+  signIn: '/signin',
+  signUp: '/signup',
 } as const;
+
+/**
+ * The page to open after signing in: an app path ("/x", same origin) and never
+ * the sign-in pages themselves; anything else (absent, "//host", "/\host",
+ * "https://…", control characters) gives `fallback`.
+ */
+export function safeNextPath(raw: string | null | undefined, fallback = '/'): string {
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//')) return fallback;
+  // Browsers read "\" as "/" and drop tabs and newlines, so "/\host" or "/\t/host" would leave the origin.
+  if (/[\\\u0000-\u001f\u007f]/.test(raw)) return fallback;
+  const base = 'http://app.invalid';
+  let url: URL;
+  try {
+    url = new URL(raw, base);
+  } catch {
+    return fallback;
+  }
+  if (url.origin !== base || url.pathname === routes.signIn || url.pathname === routes.signUp) return fallback;
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
+/** /signin or /signup, carrying the page to return to (left out when it is the dashboard). */
+export function authHref(mode: 'signin' | 'signup', next?: string): string {
+  const path = mode === 'signin' ? routes.signIn : routes.signUp;
+  const back = safeNextPath(next, '');
+  return back && back !== routes.dashboard ? `${path}?next=${encodeURIComponent(back)}` : path;
+}

@@ -6,7 +6,8 @@ import type { Codec, INumber, ITuple } from '@polkadot/types/types';
 import { BLOCKS_PER_DAY, ROOT_NETUID } from '../../shared/types.js';
 import type { ImpactTable, SubnetIdentity, SubnetState } from '../../shared/types.js';
 import { createLogger, errMsg } from '../log.js';
-import { RAO, bytesToStr, i96f32, perquintill, rao, u64f64, vecCompactU8ToStr } from './codec.js';
+import { plainAt, type AtBlock } from './client.js';
+import { RAO, bytesToStr, cleanChainText, i96f32, perquintill, rao, u64f64, vecCompactU8ToStr } from './codec.js';
 import { quoteOffline, spotPrice, type PoolState } from './quote.js';
 
 const log = createLogger('snapshot');
@@ -282,20 +283,30 @@ function warnThrottled(key: string, msg: string): void {
 }
 
 /**
- * Loads an optional item. `load` is undefined when the runtime does not have the
- * API or storage item (older spec). Absent or failing items resolve to null and
- * are recorded in `missing` so the snapshot degrades instead of failing.
+ * Loads an item the runtime may lack. `load` is undefined when the runtime does not
+ * have the API or storage item (older spec): null, recorded in `missing`. A call that
+ * fails is not a missing item: its error propagates.
  */
-async function optional<T>(name: string, load: (() => Promise<T>) | undefined, missing: string[]): Promise<T | null> {
+export async function optional<T>(name: string, load: (() => Promise<T>) | undefined, missing: string[]): Promise<T | null> {
   if (!load) {
     missing.push(name);
     return null;
   }
+  return load();
+}
+
+/**
+ * `optional` for the live snapshot, which must not fail because of one item: a failing
+ * call resolves to null as well, recorded in `missing` and `failed` (the snapshot then
+ * keeps the previous snapshot's values of that item).
+ */
+export async function tolerant<T>(name: string, load: (() => Promise<T>) | undefined, missing: string[], failed: Set<string>): Promise<T | null> {
   try {
-    return await load();
+    return await optional(name, load, missing);
   } catch (e) {
     missing.push(name);
-    warnThrottled(name, `${name} unavailable, degrading: ${errMsg(e)}`);
+    failed.add(name);
+    warnThrottled(name, `${name} failed to load, keeping its previous values: ${errMsg(e)}`);
     return null;
   }
 }
@@ -309,21 +320,28 @@ function unwrapOpt<V extends Codec>(v: V | Option<V>): V | null {
   return v.isSome ? v.unwrap() : null;
 }
 
-/** Storage map keyed by netuid -> Map (Option values unwrapped, None dropped). */
-function readMap<V extends Codec>(name: string, entry: StorageEntry, missing: string[]): Promise<Map<number, V> | null> {
-  return optional(
-    name,
+/** Loader of a storage map keyed by netuid -> Map (Option values unwrapped, None dropped); undefined when the runtime lacks it. */
+function mapLoader<V extends Codec>(entry: StorageEntry): (() => Promise<Map<number, V>>) | undefined {
+  return (
     entry &&
-      (async () => {
-        const map = new Map<number, V>();
-        for (const [key, value] of await entry.entries<V | Option<V>, [u16]>()) {
-          const v = unwrapOpt(value);
-          if (v !== null) map.set(key.args[0].toNumber(), v);
-        }
-        return map;
-      }),
-    missing,
+    (async () => {
+      const map = new Map<number, V>();
+      for (const [key, value] of await entry.entries<V | Option<V>, [u16]>()) {
+        const v = unwrapOpt(value);
+        if (v !== null) map.set(key.args[0].toNumber(), v);
+      }
+      return map;
+    })
   );
+}
+
+/**
+ * The value of an item, or for an item that failed to load (`failed`) the previous
+ * snapshot's value when there is one; else `fallback` (the item is absent or empty).
+ */
+export function carried<T>(value: T | undefined, failed: boolean, previous: T | undefined, fallback: T): T {
+  if (value !== undefined) return value;
+  return failed && previous !== undefined ? previous : fallback;
 }
 
 const big = (v: INumber): bigint => v.toBigInt();
@@ -353,7 +371,7 @@ function toIdentity(opt: Option<Struct>): SubnetIdentity | null {
   const identity = {} as SubnetIdentity;
   for (const k of IDENTITY_KEYS) {
     const v = s.get(k) as Bytes | undefined;
-    identity[k] = v ? bytesToStr(v) : '';
+    identity[k] = v ? cleanChainText(bytesToStr(v), k === 'description' || k === 'additional' ? 1024 : 256) : '';
   }
   return identity;
 }
@@ -376,16 +394,37 @@ const DEFAULT_FEE_RATE = 33;
 // Full snapshot
 // ---------------------------------------------------------------------------
 
+export interface SnapshotOptions {
+  /** `api.at` with known runtime versions (ChainClient.at); default: plain api.at. */
+  at?: AtBlock;
+  /** Height of the block when the caller knows it (saves the header read). */
+  blockNumber?: number;
+  /**
+   * The previous snapshot: items that fail to load keep its values (per subnet, when
+   * the netuid still holds the same subnet) instead of degrading to 0 or null.
+   */
+  previous?: MarketSnapshot | null;
+}
+
 /**
  * One consistent snapshot of every subnet at `blockHash` (default: finalized head).
  * Port of a_snapshot.mjs: about 25 reads in parallel, ~0.5 s. Only the header,
- * timestamp and getAllDynamicInfo are required; every other item degrades to
- * null/0 (listed in `missing`) when the runtime lacks it or it fails.
+ * timestamp and getAllDynamicInfo are required. Every other item degrades to
+ * null/0 when the runtime lacks it; when it fails to load, its values are carried
+ * over from `opts.previous` (null/0 without one). Both are listed in `missing`.
  */
-export async function takeSnapshot(api: ApiPromise, blockHash?: string): Promise<MarketSnapshot> {
+export async function takeSnapshot(api: ApiPromise, blockHash?: string, opts: SnapshotOptions = {}): Promise<MarketSnapshot> {
   const hash = blockHash ?? (await api.rpc.chain.getFinalizedHead()).toHex();
-  const at = await api.at(hash);
+  const knownNumber = blockHash === undefined ? undefined : opts.blockNumber;
+  const at = await (opts.at ?? plainAt)(api, hash, knownNumber);
   const missing: string[] = [];
+  const failed = new Set<string>();
+  const opt = <T>(name: string, load: (() => Promise<T>) | undefined): Promise<T | null> => tolerant(name, load, missing, failed);
+  const previous = opts.previous ?? null;
+  const prevRows = new Map((previous?.subnets ?? []).map((r) => [r.netuid, r]));
+  /** A snapshot-level item: its value, else the previous snapshot's when it failed, else `fallback`. */
+  const top = <T>(value: T | undefined, item: string, prev: T | undefined, fallback: T): T =>
+    carried(value, previous !== null && failed.has(item), prev, fallback);
   const S = at.query.subtensorModule;
   const C = at.call.subnetInfoRuntimeApi;
   const W = at.call.swapRuntimeApi;
@@ -419,50 +458,53 @@ export async function takeSnapshot(api: ApiPromise, blockHash?: string): Promise
     protocolAlpha,
     burned,
   ] = await Promise.all([
-    api.rpc.chain.getHeader(hash),
+    knownNumber === undefined ? api.rpc.chain.getHeader(hash) : null,
     at.query.timestamp.now<u64>(),
     dynamicInfo<Vec<Option<DynamicInfo>>>(),
-    optional('currentAlphaPriceAll', W?.currentAlphaPriceAll && (() => W.currentAlphaPriceAll<Vec<SubnetPrice>>()), missing),
-    optional('getAllEmissionGateInfo', C.getAllEmissionGateInfo && (() => C.getAllEmissionGateInfo<Vec<EmissionGateInfo>>()), missing),
-    optional('getAllCreditedFlow', C.getAllCreditedFlow && (() => C.getAllCreditedFlow<Vec<CreditedFlowRow>>()), missing),
-    optional('getBlockEmission', C.getBlockEmission && (() => C.getBlockEmission<u64>()), missing),
-    optional('getFlowParams', C.getFlowParams && (() => C.getFlowParams<FlowParams>()), missing),
-    optional('emissionGateBar', S?.emissionGateBar && (() => S.emissionGateBar<FixedBits>()), missing),
-    optional('taoUsdPrice', S?.taoUsdPrice && (() => S.taoUsdPrice<Option<TaoUsdPrice>>()), missing),
-    optional('totalIssuance', S?.totalIssuance && (() => S.totalIssuance<u64>()), missing),
+    opt('currentAlphaPriceAll', W?.currentAlphaPriceAll && (() => W.currentAlphaPriceAll<Vec<SubnetPrice>>())),
+    opt('getAllEmissionGateInfo', C.getAllEmissionGateInfo && (() => C.getAllEmissionGateInfo<Vec<EmissionGateInfo>>())),
+    opt('getAllCreditedFlow', C.getAllCreditedFlow && (() => C.getAllCreditedFlow<Vec<CreditedFlowRow>>())),
+    opt('getBlockEmission', C.getBlockEmission && (() => C.getBlockEmission<u64>())),
+    opt('getFlowParams', C.getFlowParams && (() => C.getFlowParams<FlowParams>())),
+    opt('emissionGateBar', S?.emissionGateBar && (() => S.emissionGateBar<FixedBits>())),
+    opt('taoUsdPrice', S?.taoUsdPrice && (() => S.taoUsdPrice<Option<TaoUsdPrice>>())),
+    opt('totalIssuance', S?.totalIssuance && (() => S.totalIssuance<u64>())),
     // FeeRate is a ValueQuery with default 33; an unused key (65535) reads the default
-    optional(
+    opt(
       'defaultFeeRate',
       swapQ?.defaultFeeRateStore
         ? () => swapQ.defaultFeeRateStore<u16>()
         : swapQ?.feeRate && (() => swapQ.feeRate<u16>(65_535)),
-      missing,
     ),
-    readMap<BalancerState>('swapBalancer', swapQ?.swapBalancer, missing),
-    readMap<u16>('feeRate', swapQ?.feeRate, missing),
-    readMap<u64>('subnetExcessTao', S?.subnetExcessTao, missing),
-    readMap<i64>('subnetTaoFlow', S?.subnetTaoFlow, missing),
-    readMap<u64>('subnetStakerYieldEma', S?.subnetStakerYieldEma, missing),
-    readMap<FixedBits>('subnetFastMovingPrice', S?.subnetFastMovingPrice, missing),
-    readMap<Codec>('subnetState', S?.subnetState, missing),
-    readMap<bool>('subnetEmissionEnabled', S?.subnetEmissionEnabled, missing),
-    readMap<u64>('firstEmissionBlockNumber', S?.firstEmissionBlockNumber, missing),
-    readMap<u64>('totalAlphaStaked', S?.totalAlphaStaked, missing),
-    readMap<u64>('subnetProtocolAlpha', S?.subnetProtocolAlpha, missing),
-    readMap<u64>('alphaBurned', at.query.alphaAssets?.alphaBurned, missing),
+    opt('swapBalancer', mapLoader<BalancerState>(swapQ?.swapBalancer)),
+    opt('feeRate', mapLoader<u16>(swapQ?.feeRate)),
+    opt('subnetExcessTao', mapLoader<u64>(S?.subnetExcessTao)),
+    opt('subnetTaoFlow', mapLoader<i64>(S?.subnetTaoFlow)),
+    opt('subnetStakerYieldEma', mapLoader<u64>(S?.subnetStakerYieldEma)),
+    opt('subnetFastMovingPrice', mapLoader<FixedBits>(S?.subnetFastMovingPrice)),
+    opt('subnetState', mapLoader<Codec>(S?.subnetState)),
+    opt('subnetEmissionEnabled', mapLoader<bool>(S?.subnetEmissionEnabled)),
+    opt('firstEmissionBlockNumber', mapLoader<u64>(S?.firstEmissionBlockNumber)),
+    opt('totalAlphaStaked', mapLoader<u64>(S?.totalAlphaStaked)),
+    opt('subnetProtocolAlpha', mapLoader<u64>(S?.subnetProtocolAlpha)),
+    opt('alphaBurned', mapLoader<u64>(at.query.alphaAssets?.alphaBurned)),
   ]);
 
-  const block = header.number.toNumber();
+  const block = knownNumber ?? header!.number.toNumber();
   const usd = usdOpt ? unwrapOpt(usdOpt) : null;
-  const taoUsd = usd ? rao(usd.feed.toBigInt()) : null;
-  const taoUsdAccepted = usd ? rao(usd.accepted.toBigInt()) : null;
+  const usdFailed = previous !== null && failed.has('taoUsdPrice');
+  const taoUsd = usd ? rao(usd.feed.toBigInt()) : usdFailed ? previous.taoUsd : null;
+  const taoUsdAccepted = usd ? rao(usd.accepted.toBigInt()) : usdFailed ? previous.taoUsdAccepted : null;
+  const taoUsdFedAt = usd ? Number(usd.fedAt.toBigInt()) : usdFailed ? previous.taoUsdFedAt : null;
   const priceMap = prices ? new Map(prices.map((p) => [p.netuid.toNumber(), rao(p.price.toBigInt())])) : null;
   const gateMap = new Map((gates ?? []).map((g) => [g.netuid.toNumber(), g]));
   const flowMap = new Map(
     (credited ?? []).map(([n, N, U, R, rank]) => [n.toNumber(), { N: N.toBigInt(), U: U.toBigInt(), R: R.toBigInt(), rank: rank.toNumber() }]),
   );
   const fallbackFeeRate = defaultFeeRate?.toNumber() ?? DEFAULT_FEE_RATE;
-  const gateBarTheta = gateBar ? u64f64(big(gateBar.bits)) : null;
+  const gateBarTheta = top(gateBar ? u64f64(big(gateBar.bits)) : undefined, 'emissionGateBar', previous?.emissionGate?.gateBarTheta ?? undefined, null);
+  // shares of subnets the failed gate call did not cover come from the previous snapshot
+  const gatesCarried = previous !== null && failed.has('getAllEmissionGateInfo');
   let sumEffective = 0;
   for (const g of gateMap.values()) sumEffective += u64f64(g.effectivePrice.toBigInt());
 
@@ -476,28 +518,34 @@ export async function takeSnapshot(api: ApiPromise, blockHash?: string): Promise
     const d = o.unwrap();
     const netuid = d.netuid.toNumber(); // key by this, never by vector index
     const isRoot = netuid === ROOT_NETUID;
+    const registeredAt = num(d.networkRegisteredAt);
+    // the previous row of the same subnet (a netuid registered again since holds another subnet)
+    const prevRow = prevRows.get(netuid);
+    const p = prevRow?.registeredAt === registeredAt ? prevRow : undefined;
+    /** A per-subnet value: read, else the previous row's when `item` failed, else `fallback`. */
+    const keep = <T>(value: T | undefined, item: string, prev: T | undefined, fallback: T): T =>
+      carried(value, p !== undefined && failed.has(item), prev, fallback);
     const taoIn = rao(d.taoIn.toBigInt());
     const alphaIn = rao(d.alphaIn.toBigInt());
     const alphaOut = rao(d.alphaOut.toBigInt());
     const bal = balancer?.get(netuid);
-    const quoteWeight = bal ? perquintill(bal.quote.toBigInt()) : 0.5;
-    const feeRate = feeRates?.get(netuid)?.toNumber() ?? fallbackFeeRate;
+    const quoteWeight = keep(bal && perquintill(bal.quote.toBigInt()), 'swapBalancer', p?.quoteWeight, 0.5);
+    const feeRate = keep(feeRates?.get(netuid)?.toNumber(), 'feeRate', p?.feeRate, keep(undefined, 'defaultFeeRate', p?.feeRate, fallbackFeeRate));
     const price = priceMap?.get(netuid) ?? reservePrice(netuid, taoIn, alphaIn, quoteWeight);
     const g = gateMap.get(netuid);
     const f = flowMap.get(netuid);
     const taoInjected = rao(d.taoInEmission.toBigInt());
     const exc = excess?.get(netuid);
-    const chainBuy = exc ? rao(exc.toBigInt()) : 0;
+    const chainBuy = keep(exc && rao(exc.toBigInt()), 'subnetExcessTao', p?.chainBuyTao, 0);
     const taoEmission = taoInjected + chainBuy;
-    const registeredAt = num(d.networkRegisteredAt);
     const lastStep = num(d.lastStep);
     const tempo = d.tempo.toNumber();
     const alphaStakedC = staked?.get(netuid);
     const protocolC = protocolAlpha?.get(netuid);
     const burnedC = burned?.get(netuid);
-    const alphaStaked = alphaStakedC ? rao(alphaStakedC.toBigInt()) : 0;
-    const protAlpha = protocolC ? rao(protocolC.toBigInt()) : 0;
-    const alphaBurned = burnedC ? rao(burnedC.toBigInt()) : 0;
+    const alphaStaked = keep(alphaStakedC && rao(alphaStakedC.toBigInt()), 'totalAlphaStaked', p?.alphaStaked, 0);
+    const protAlpha = keep(protocolC && rao(protocolC.toBigInt()), 'subnetProtocolAlpha', p?.protocolAlpha, 0);
+    const alphaBurned = keep(burnedC && rao(burnedC.toBigInt()), 'alphaBurned', p?.alphaBurned, 0);
     const alphaCirculating = Math.max(0, alphaOut - protAlpha - alphaBurned);
     const marketCap = price * (alphaIn + alphaOut);
     const alphaEmission = rao(d.alphaOutEmission.toBigInt());
@@ -509,7 +557,7 @@ export async function takeSnapshot(api: ApiPromise, blockHash?: string): Promise
     const emaPrice = i96f32(big(d.movingPrice.bits));
     const pool: PoolState = { netuid, taoIn, alphaIn, quoteWeight, feeRate };
 
-    let gate: SnapshotGate | null = null;
+    let gate: SnapshotGate | null = keep(undefined, 'getAllEmissionGateInfo', p?.gate, null);
     if (g) {
       const rawEmaPrice = u64f64(g.rawPrice.toBigInt());
       const effectivePrice = u64f64(g.effectivePrice.toBigInt());
@@ -530,16 +578,16 @@ export async function takeSnapshot(api: ApiPromise, blockHash?: string): Promise
 
     subnets.push({
       netuid,
-      name: vecCompactU8ToStr(d.subnetName),
-      symbol: vecCompactU8ToStr(d.tokenSymbol),
-      state: toState(states?.get(netuid)),
+      name: cleanChainText(vecCompactU8ToStr(d.subnetName), 64),
+      symbol: cleanChainText(vecCompactU8ToStr(d.tokenSymbol), 16),
+      state: keep(states ? toState(states.get(netuid)) : undefined, 'subnetState', p?.state, null),
       ownerColdkey: d.ownerColdkey.toString(),
       ownerHotkey: d.ownerHotkey.toString(),
       identity: toIdentity(d.subnetIdentity),
       registeredAt,
-      startedAt: firstEmission ? Number(firstEmission.toBigInt()) : null,
+      startedAt: keep(firstEmission && Number(firstEmission.toBigInt()), 'firstEmissionBlockNumber', p?.startedAt, null),
       ageDays: (block - registeredAt) / BLOCKS_PER_DAY,
-      emissionEnabled: enabled ? enabled.isTrue : true,
+      emissionEnabled: keep(enabled?.isTrue, 'subnetEmissionEnabled', p?.emissionEnabled, true),
       tempo,
       lastStep,
       blocksSinceLastStep: num(d.blocksSinceLastStep),
@@ -547,7 +595,7 @@ export async function takeSnapshot(api: ApiPromise, blockHash?: string): Promise
       price,
       priceUsd: taoUsd !== null ? price * taoUsd : null,
       emaPrice,
-      fastEmaPrice: fast ? u64f64(big(fast.bits)) : null,
+      fastEmaPrice: keep(fast && u64f64(big(fast.bits)), 'subnetFastMovingPrice', p?.fastEmaPrice, null),
       taoIn,
       alphaIn,
       alphaOut,
@@ -568,7 +616,7 @@ export async function takeSnapshot(api: ApiPromise, blockHash?: string): Promise
       exitLiquidityTao: isRoot || alphaIn + alphaOut === 0 ? null : (taoIn * alphaOut) / (alphaIn + alphaOut),
       rootStakeTao: isRoot ? taoIn : null,
       // provisional when the gate API is missing; normalised below
-      emissionShare: g ? u64f64(g.finalWeight.toBigInt()) : 0,
+      emissionShare: keep(g && u64f64(g.finalWeight.toBigInt()), 'getAllEmissionGateInfo', p?.emissionShare, 0),
       taoEmission,
       taoEmissionPerDay: taoEmission * BLOCKS_PER_DAY,
       taoInjected,
@@ -578,12 +626,15 @@ export async function takeSnapshot(api: ApiPromise, blockHash?: string): Promise
       alphaInjected: rao(d.alphaInEmission.toBigInt()),
       emittedAlphaValuePerDay: alphaEmission * BLOCKS_PER_DAY * price,
       pendingAlphaEmission: rao(d.pendingAlphaEmission.toBigInt()),
-      stakerApr: yieldC ? Number(yieldC.toBigInt()) / 1e9 / 1e4 : null,
+      stakerApr: keep(yieldC && Number(yieldC.toBigInt()) / 1e9 / 1e4, 'subnetStakerYieldEma', p?.stakerApr, null),
       gate,
-      flow: f
-        ? { creditedFlowTao: i96f32(f.R) / RAO, decayingNetFlowTao: rao(f.N), unmaturedTao: u64f64(f.U) / RAO, rank: f.rank }
-        : null,
-      cumNetUserFlowTao: taoFlow ? (flowC ? rao(flowC.toBigInt()) : 0) : null,
+      flow: keep(
+        f && { creditedFlowTao: i96f32(f.R) / RAO, decayingNetFlowTao: rao(f.N), unmaturedTao: u64f64(f.U) / RAO, rank: f.rank },
+        'getAllCreditedFlow',
+        p?.flow,
+        null,
+      ),
+      cumNetUserFlowTao: keep(taoFlow ? (flowC ? rao(flowC.toBigInt()) : 0) : undefined, 'subnetTaoFlow', p?.cumNetUserFlowTao, null),
       cumVolumeTao: rao(d.subnetVolume.toBigInt()),
       impactPct: impactTable(pool, price),
     });
@@ -594,8 +645,8 @@ export async function takeSnapshot(api: ApiPromise, blockHash?: string): Promise
     sumTaoEmission += taoEmission;
   }
 
-  const blockEm = blockEmission ? rao(blockEmission.toBigInt()) : sumTaoEmission;
-  if (!gates && sumTaoEmission > 0) {
+  const blockEm = top(blockEmission ? rao(blockEmission.toBigInt()) : undefined, 'getBlockEmission', previous?.blockEmission, sumTaoEmission);
+  if (!gates && !gatesCarried && sumTaoEmission > 0) {
     // older runtimes: derive shares from the per-block emission actually paid
     for (const row of subnets) row.emissionShare = row.taoEmission / sumTaoEmission;
   }
@@ -608,26 +659,31 @@ export async function takeSnapshot(api: ApiPromise, blockHash?: string): Promise
     specVersion: at.runtimeVersion.specVersion.toNumber(),
     taoUsd,
     taoUsdAccepted,
-    taoUsdFedAt: usd ? Number(usd.fedAt.toBigInt()) : null,
+    taoUsdFedAt,
     blockEmission: blockEm,
     dailyEmission: blockEm * BLOCKS_PER_DAY,
-    totalIssuance: totalIssuance ? rao(totalIssuance.toBigInt()) : 0,
+    totalIssuance: top(totalIssuance ? rao(totalIssuance.toBigInt()) : undefined, 'totalIssuance', previous?.totalIssuance, 0),
     subnetCount: subnets.length,
     sumSpotPrices: sumSpot,
     sumEmaPrices,
     rootSellActive: sumEmaPrices > 1,
-    emissionGate: flowParams
-      ? {
-          priceGateEnabled: flowParams.priceGateEnabled.isTrue,
-          flowGateEnabled: flowParams.flowGateEnabled.isTrue,
-          maturityLambda: u64f64(flowParams.priceMaturityLambda.toBigInt()),
-          gateBarTheta,
-          gateExponent: u64f64(flowParams.gateExponent.toBigInt()),
-          barRank: flowParams.barRank.toNumber(),
-          flowDecayRateBlocks: Number(flowParams.decayRate.toBigInt()),
-          flowMaturityRateBlocks: Number(flowParams.maturityRate.toBigInt()),
-        }
-      : null,
+    emissionGate: top(
+      flowParams
+        ? {
+            priceGateEnabled: flowParams.priceGateEnabled.isTrue,
+            flowGateEnabled: flowParams.flowGateEnabled.isTrue,
+            maturityLambda: u64f64(flowParams.priceMaturityLambda.toBigInt()),
+            gateBarTheta,
+            gateExponent: u64f64(flowParams.gateExponent.toBigInt()),
+            barRank: flowParams.barRank.toNumber(),
+            flowDecayRateBlocks: Number(flowParams.decayRate.toBigInt()),
+            flowMaturityRateBlocks: Number(flowParams.maturityRate.toBigInt()),
+          }
+        : undefined,
+      'getFlowParams',
+      previous?.emissionGate ?? undefined,
+      null,
+    ),
     subnets,
     missing,
   };
@@ -640,20 +696,25 @@ export async function takeSnapshot(api: ApiPromise, blockHash?: string): Promise
 /**
  * Prices, reserves and cumulative counters at `blockHash`: getAllDynamicInfo,
  * currentAlphaPriceAll (falls back to tao_in/alpha_in when the runtime lacks it)
- * and SubnetTaoFlow.
+ * and SubnetTaoFlow (null when the runtime lacks it). A read that fails rejects the
+ * whole sample, so the caller retries it rather than storing a hole.
  */
-export async function takeLightSnapshot(api: ApiPromise, blockHash: string): Promise<LightSnapshot> {
-  const at = await api.at(blockHash);
+export async function takeLightSnapshot(
+  api: ApiPromise,
+  blockHash: string,
+  opts: Pick<SnapshotOptions, 'at' | 'blockNumber'> = {},
+): Promise<LightSnapshot> {
+  const at = await (opts.at ?? plainAt)(api, blockHash, opts.blockNumber);
   const dynamicInfo = at.call.subnetInfoRuntimeApi?.getAllDynamicInfo;
   if (!dynamicInfo) throw new Error(`runtime at ${blockHash} has no subnetInfoRuntimeApi.getAllDynamicInfo`);
   const W = at.call.swapRuntimeApi;
   const missing: string[] = [];
   const [header, now, dyn, prices, taoFlow] = await Promise.all([
-    api.rpc.chain.getHeader(blockHash),
+    opts.blockNumber === undefined ? api.rpc.chain.getHeader(blockHash) : null,
     at.query.timestamp.now<u64>(),
     dynamicInfo<Vec<Option<DynamicInfo>>>(),
     optional('currentAlphaPriceAll', W?.currentAlphaPriceAll && (() => W.currentAlphaPriceAll<Vec<SubnetPrice>>()), missing),
-    readMap<i64>('subnetTaoFlow', at.query.subtensorModule?.subnetTaoFlow, missing),
+    optional('subnetTaoFlow', mapLoader<i64>(at.query.subtensorModule?.subnetTaoFlow), missing),
   ]);
   const priceMap = prices ? new Map(prices.map((p) => [p.netuid.toNumber(), rao(p.price.toBigInt())])) : null;
   const rows: LightSnapshotRow[] = [];
@@ -676,7 +737,7 @@ export async function takeLightSnapshot(api: ApiPromise, blockHash: string): Pro
     });
   }
   return {
-    block: header.number.toNumber(),
+    block: opts.blockNumber ?? header!.number.toNumber(),
     hash: blockHash,
     ts: Number(now.toBigInt()),
     specVersion: at.runtimeVersion.specVersion.toNumber(),
@@ -688,16 +749,20 @@ export async function takeLightSnapshot(api: ApiPromise, blockHash: string): Pro
 // Smaller reads
 // ---------------------------------------------------------------------------
 
-async function viewAt(api: ApiPromise, blockHash?: string): Promise<ChainView> {
-  return blockHash ? api.at(blockHash) : api;
+async function viewAt(api: ApiPromise, blockHash: string | undefined, opts: Pick<SnapshotOptions, 'at' | 'blockNumber'>): Promise<ChainView> {
+  return blockHash ? (opts.at ?? plainAt)(api, blockHash, opts.blockNumber) : api;
 }
 
 /**
  * Spot prices (TAO per alpha) of every subnet at `blockHash` (default: best block).
  * Falls back to tao_in/alpha_in from dynamic info when the price API is missing.
  */
-export async function fetchPrices(api: ApiPromise, blockHash?: string): Promise<Map<number, number>> {
-  const at = await viewAt(api, blockHash);
+export async function fetchPrices(
+  api: ApiPromise,
+  blockHash?: string,
+  opts: Pick<SnapshotOptions, 'at' | 'blockNumber'> = {},
+): Promise<Map<number, number>> {
+  const at = await viewAt(api, blockHash, opts);
   const all = at.call.swapRuntimeApi?.currentAlphaPriceAll;
   if (all) {
     const prices = await all<Vec<SubnetPrice>>();

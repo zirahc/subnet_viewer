@@ -15,9 +15,12 @@ It reads the Bittensor chain (finney) directly. It needs no API keys, holds no k
 | **Feed** `/feed` | Every trade on the chain as blocks land. Filter by subnet, kind, side, size, watchlist, owners or tracked wallets. Pause, export to CSV, and see a buys-vs-sells chart. |
 | **Wallets** `/wallets`, `/wallet/<address>` | Track any coldkey with a label. Each wallet shows its positions valued at spot **and** at what selling would really return (exit value after slippage), plus its trades and the subnets it owns. Owners of your watched subnets are one click away. |
 | **Alerts** `/alerts` | History, rules, price levels and delivery channels. |
-| **Settings** `/settings` | Theme (light / dark / system), colorblind-safe colors, τ or $, density, backup and restore of your setup, and server status. |
+| **Settings** `/settings` | Your account (password, sign out, delete), theme (light / dark / system), colorblind-safe colors, τ or $, density, backup and restore of your setup, and server status. |
+| **Sign in / Sign up** `/signin`, `/signup` | Optional accounts: username and password, nothing else. |
 
-**Alerts** fire on:
+**Accounts are optional.** Anyone can browse every page as a guest; a guest's watchlist and settings are kept in their own browser. Signing up (username and password, no email) saves your watchlist, wallets, alert rules and alert history to your account, so they follow you across devices. When you sign up you can bring along what you set up as a guest.
+
+**Alerts** (for signed-in users; each account has its own rules and history) fire on:
 - large trades, either over N τ or over x% of the pool
 - whale trades
 - **subnet-owner** sells, transfers and moves
@@ -27,7 +30,7 @@ It reads the Bittensor chain (finney) directly. It needs no API keys, holds no k
 - emission-gate crossings
 - new, removed or re-owned subnets
 
-They appear in the app (toast, bell, optional desktop notification and sound) and can be pushed to **Telegram** and/or **Discord**.
+They appear in the app (toast, bell, optional desktop notification and sound) and can be pushed to your own **Telegram** chat (one click: Connect Telegram opens the server's bot) and/or your own **Discord** webhook.
 
 **Other features:**
 - Light and dark themes, plus a colorblind mode (blue/orange instead of green/red).
@@ -77,7 +80,7 @@ Other scripts: `npm run typecheck`, `npm test`. These need the live chain: `npx 
 
 ## Deploy on Render
 
-The repo includes a Blueprint ([render.yaml](render.yaml)). Push the repo to GitHub or GitLab. Then in Render go to **New → Blueprint**, pick the repo and fill in the secret values it asks for.
+The repo includes a Blueprint ([render.yaml](render.yaml)). Push the repo to GitHub or GitLab. Then in Render go to **New → Blueprint**, pick the repo and fill in the values it asks for (all optional). If you create the web service by hand instead, choose the **Node** runtime, build command `npm ci --include=dev && npm run build`, start command `node dist/server/index.js`, health check path `/api/health`.
 
 **Choose a plan.** This matters for a trading tool.
 
@@ -85,25 +88,27 @@ The repo includes a Blueprint ([render.yaml](render.yaml)). Push the repo to Git
 |---|---|---|
 | Cost | $7/month + $0.25/month for the 1 GB disk | $0 |
 | Always on | Yes, so alerts reach Telegram/Discord at any hour | Sleeps after 15 min without visitors; about 1 min to wake |
-| History and settings | Kept on the disk across deploys and restarts | Lost on every sleep, restart or deploy |
+| Accounts, history and settings | Kept on the disk across deploys and restarts | **Lost on every sleep, restart or deploy**: accounts and their saved watchlists disappear |
 | Gaps | None while running | Trades during sleep are backfilled only up to 2 hours (`BACKFILL_BLOCKS`) |
 
-To use the free plan, set `plan: free` and delete the `disk:` block in `render.yaml`. Then set `DEFAULT_WATCHLIST` and `DEFAULT_WALLETS` so that a fresh start knows your subnets and wallets. Settings → Backup lets you save and restore everything else.
+Accounts need the disk. The free plan works for guests, whose watchlists live in their browsers, but every account is wiped each time the instance sleeps. To use it anyway, set `plan: free` and delete the `disk:` block in `render.yaml`. Settings → Backup lets anyone save and restore their setup as a file.
 
 **Environment variables.** All are optional. [.env.example](.env.example) documents every one.
 
 | Variable | Purpose |
 |---|---|
-| `APP_PASSWORD` (+ `APP_USER`, default `admin`) | Puts a browser login on the whole app. **Set it.** Without it anyone with your URL can see and change your watchlist, wallets and alerts. |
-| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Telegram alerts. Create a bot with @BotFather, message it, then read your chat id from `https://api.telegram.org/bot<TOKEN>/getUpdates`. |
-| `DISCORD_WEBHOOK_URL` | Discord alerts. Server settings → Integrations → Webhooks. |
-| `DEFAULT_WATCHLIST`, `DEFAULT_WALLETS` | Seed an empty database, e.g. `64,51,4,8` and `whale:5F…,owner:5C…`. |
+| `TELEGRAM_BOT_TOKEN` | Enables Telegram alerts. Create a bot with @BotFather and paste its token. Each user then connects their own chat in the app; the server needs no chat id. |
+| `DEFAULT_WATCHLIST`, `DEFAULT_WALLETS` | What guests and new accounts start with, e.g. `64,51,4,8` and `whale:5F…,owner:5C…`. |
+| `SIGNUP_OPEN` (true), `MAX_USERS` (1000) | Close sign-up, or cap the number of accounts. |
+| `APP_PASSWORD` (+ `APP_USER`, default `admin`) | Optional: one shared browser login in front of the whole site, for a private deployment. Leave it unset for a public site with accounts. |
 | `DATA_DIR` | Where the database lives. It is `/var/data` (the disk) in `render.yaml`. |
 | `SUBTENSOR_WS`, `SUBTENSOR_ARCHIVE_WS` | Chain endpoints. They default to the public OpenTensor nodes. Set the archive to `off` to skip history bootstrap and deep backfill. |
 | `TX_RETENTION_DAYS` (14), `CANDLE_RETENTION_DAYS` (90), `BACKFILL_BLOCKS` (600), `HISTORY_BOOTSTRAP_HOURS` (168) | History limits. |
 
 Render notes:
 - The health check is `/api/health`. It does not depend on the chain, so a chain outage does not cause restart loops; the chain state shows in the app instead.
+- Discord needs no server setting: each user pastes their own webhook. `TELEGRAM_CHAT_ID` and `DISCORD_WEBHOOK_URL` from earlier versions are ignored.
+- Passwords are hashed with scrypt; sign-in and sign-up are rate-limited per IP; sessions are HttpOnly cookies that last 30 days.
 - Do not set `NODE_ENV` yourself. The build needs the dev dependencies, and Render sets `NODE_ENV=production` at runtime anyway.
 - Live updates use Server-Sent Events. Render ends any HTTP response after 100 minutes, and the app reconnects and resyncs on its own.
 - The public chain endpoints are rate-limited. The archive node also limits deep history queries, so the first price-history build can take several minutes. It resumes where it stopped.
@@ -112,7 +117,7 @@ Render notes:
 
 **Data flow.** One Node process (Express 5) keeps a WebSocket to a Subtensor node. On every block it reads prices; every ~5 blocks (or 60 s) it takes a full snapshot of all subnets (`getAllDynamicInfo`, emission-gate info, credited flow, supply and lending data). It also parses each block's events into trades, with a fast unfinalized feed and a persisted finalized feed.
 
-**Storage and API.** Results go to SQLite (`node:sqlite`): 5-minute candles that carry the chain's cumulative counters, trades, alerts and settings. They reach the browser over a REST API plus one SSE stream.
+**Storage and API.** Results go to SQLite (`node:sqlite`): 5-minute candles (hourly after 8 days) that carry the chain's cumulative counters, trades, accounts, per-user settings and alerts. They reach the browser over a REST API plus one SSE stream.
 
 **Web app.** React 19 with lightweight-charts. Code: [src/server](src/server), [src/web](src/web), shared types in [src/shared/types.ts](src/shared/types.ts).
 

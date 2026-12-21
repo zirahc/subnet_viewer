@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TxRecord } from '../../../shared/types';
-import { DEFAULT_FILTER, filterQuery, isNarrowed, KIND_GROUPS, matchesFilter, mergeFeed } from './txFeed';
+import { absorbLive, DEFAULT_FILTER, filterQuery, isNarrowed, KIND_GROUPS, matchesFilter, mergeFeed } from './txFeed';
 import type { FeedFilter } from './txFeed';
 
 const ALICE = '5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY';
@@ -89,6 +89,31 @@ describe('matchesFilter', () => {
   it('isNarrowed ignores the fixed address', () => {
     expect(isNarrowed(f({ address: BOB }))).toBe(false);
     expect(isNarrowed(f({ minTao: 40 }))).toBe(true);
+  });
+});
+
+describe('absorbLive', () => {
+  it('keeps final live rows that match, so they outlive the ring', () => {
+    const pages = [tx(10, 1), tx(9, 0)];
+    const live = [tx(13, 0, { final: false }), tx(12, 0, { tao: 50 }), tx(11, 0, { tao: 5 }), tx(10, 1)];
+    expect(absorbLive(pages, live, 64, DEFAULT_FILTER, false).map((t) => t.id)).toEqual(['12-0-0', '11-0-0', '10-1-0', '9-0-0']);
+    expect(absorbLive(pages, live, 64, f({ minTao: 15 }), false).map((t) => t.id)).toEqual(['12-0-0', '10-1-0', '9-0-0']);
+    // Rows of another subnet never match.
+    expect(absorbLive(pages, [tx(12, 0, { netuid: 4 })], 64, DEFAULT_FILTER, false)).toBe(pages);
+  });
+
+  it('returns the same pages when nothing is new, and leaves no gap above more pages', () => {
+    const pages = [tx(20, 0), tx(15, 0)];
+    expect(absorbLive(pages, [tx(20, 0)], 64, DEFAULT_FILTER, false)).toBe(pages);
+    expect(absorbLive(pages, [tx(14, 0)], 64, DEFAULT_FILTER, true)).toBe(pages);
+    expect(absorbLive(pages, [tx(21, 0), tx(14, 0)], 64, DEFAULT_FILTER, true).map((t) => t.block)).toEqual([21, 20, 15]);
+  });
+
+  it('holds a session longer than the ring: evicted rows stay', () => {
+    let pages: readonly TxRecord[] = [tx(1, 0)];
+    // Three rings' worth of blocks, a ring of 2 rows at a time.
+    for (let b = 2; b <= 7; b++) pages = absorbLive(pages, [tx(b, 0), tx(b - 1, 0)], 64, DEFAULT_FILTER, true);
+    expect(pages.map((t) => t.block)).toEqual([7, 6, 5, 4, 3, 2, 1]);
   });
 });
 

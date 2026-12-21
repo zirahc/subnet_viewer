@@ -9,7 +9,7 @@ import { FilterChip } from '../market/bits';
 import { Button, Input, Segmented, Select } from '../ui';
 import type { SegmentOption, SelectOption } from '../ui';
 import css from './Feed.module.css';
-import { DEFAULT_FEED_FILTER, formatNetuids, invalidNetuidTokens, isNarrowed, KIND_GROUPS } from './feedFilter';
+import { DEFAULT_FEED_FILTER, formatNetuids, invalidNetuidTokens, isNarrowed, KIND_GROUP_LABELS } from './feedFilter';
 import type { FeedFilter, FeedScope, FeedSide, KindGroup } from './feedFilter';
 
 /** Large-trade presets: roughly the 90th and 99th percentile of trade size. */
@@ -23,10 +23,9 @@ const SCOPE_OPTIONS: readonly SegmentOption<FeedScope>[] = [
   { value: 'tracked', label: 'Tracked', title: 'Your tracked wallets, either side' },
 ];
 
-const KIND_OPTIONS: readonly SelectOption<KindGroup>[] = [
-  { value: 'all', label: 'All kinds' },
-  ...(Object.entries(KIND_GROUPS) as Array<[Exclude<KindGroup, 'all'>, { label: string }]>).map(([value, g]) => ({ value, label: g.label })),
-];
+const KIND_OPTIONS: readonly SelectOption<KindGroup>[] = (Object.entries(KIND_GROUP_LABELS) as Array<[KindGroup, string]>).map(
+  ([value, label]) => ({ value, label }),
+);
 
 function sideOptions(rootOnly: boolean): readonly SegmentOption<FeedSide>[] {
   return [
@@ -51,6 +50,7 @@ export function FeedFilters({
   value,
   onChange,
   scopes = true,
+  defaults = DEFAULT_FEED_FILTER,
   whaleTao,
   children,
 }: {
@@ -58,6 +58,8 @@ export function FeedFilters({
   onChange: (next: FeedFilter) => void;
   /** Offer the scope control (the wallet page has a fixed account instead). */
   scopes?: boolean;
+  /** The page's default filter, which Reset returns to. */
+  defaults?: Readonly<FeedFilter>;
   whaleTao: number;
   /** Extra controls at the end of the row. */
   children?: ReactNode;
@@ -153,8 +155,8 @@ export function FeedFilters({
       <FilterChip pressed={value.pending} onChange={(pending) => set({ pending })}>
         Pending
       </FilterChip>
-      {(isNarrowed(value) || !value.pending) && (
-        <Button variant="ghost" size="sm" onClick={() => onChange({ ...DEFAULT_FEED_FILTER })}>
+      {(isNarrowed(value, defaults) || !value.pending) && (
+        <Button variant="ghost" size="sm" onClick={() => onChange({ ...defaults })}>
           Reset
         </Button>
       )}

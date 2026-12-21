@@ -11,7 +11,8 @@ import { isAbortError } from './api';
 import { fmtValue } from './format';
 import type { AmountOpts } from './format';
 import { usePrefs } from './prefs';
-import { ensureGlobalTxs, ensureSubnetTxs, selectTaoUsd, selectWallets, selectWatchlist, shallowEqual, useStore } from './store';
+import { overflowEdges, revealDelta } from './scroll';
+import { ensureGlobalTxs, ensureSubnetTxs, ensureTapeTxs, selectTaoUsd, selectWallets, selectWatchlist, shallowEqual, useStore } from './store';
 import type { AppState, LoadState } from './store';
 
 const EMPTY_TXS: readonly TxRecord[] = Object.freeze([]);
@@ -128,6 +129,30 @@ export function useGlobalTxs(): TxFeed {
     if (state === 'idle') void ensureGlobalTxs();
   }, [state]);
   return useMemo(() => ({ txs, state, reload: reloadGlobal }), [txs, state]);
+}
+
+const selectTape = (s: AppState): readonly TxRecord[] => s.txTape;
+const selectTapeSeed = (s: AppState): LoadState => s.txTapeSeed;
+const selectTapeWhale = (s: AppState): number | null => s.txTapeWhaleTao;
+
+/**
+ * Whale trades across all subnets: the store's tape, which keeps live whale
+ * rows apart from the global ring (unrelated rows cannot evict them). It is
+ * seeded from the index on first use and again when the whale size changes.
+ * The rows are as of the size they were collected at: filter with isWhaleTrade.
+ */
+export function useWhaleTape(whaleTao: number): TxFeed {
+  const txs = useStore(selectTape);
+  const state = useStore(selectTapeSeed);
+  const seededFor = useStore(selectTapeWhale);
+  useEffect(() => {
+    if (state === 'idle') void ensureTapeTxs(whaleTao);
+    else if (state === 'ready' && seededFor !== whaleTao) void ensureTapeTxs(whaleTao, true);
+  }, [state, seededFor, whaleTao]);
+  const reload = useCallback(() => {
+    void ensureTapeTxs(whaleTao, true);
+  }, [whaleTao]);
+  return useMemo(() => ({ txs, state, reload }), [txs, state, reload]);
 }
 
 /** Formats a TAO amount in the display currency chosen in prefs. */
@@ -459,12 +484,18 @@ export const MOD_LABEL = IS_MAC ? '⌘' : 'Ctrl';
 
 /**
  * Global keyboard shortcut. Combos look like "mod+k" (Ctrl or ⌘), "/", "escape",
- * "shift+?"; pass several as an array. Ignored while typing unless allowInInputs.
+ * "shift+?"; pass several as an array. Ignored while typing unless allowInInputs,
+ * and when an earlier handler already took the key (preventDefault).
+ *
+ * `page: true` is for a page's own use of a key the app shell also binds (the
+ * Subnets filter's "/" over the command palette's): it listens in the capture
+ * phase, which runs before every bubble listener whatever the mount order, so
+ * the page wins as long as it is mounted. Its handler should preventDefault.
  */
 export function useHotkey(
   combo: string | readonly string[],
   handler: (e: KeyboardEvent) => void,
-  opts: { enabled?: boolean; allowInInputs?: boolean } = {},
+  opts: { enabled?: boolean; allowInInputs?: boolean; page?: boolean } = {},
 ): void {
   const handlerRef = useRef(handler);
   useLayoutEffect(() => {
@@ -473,6 +504,7 @@ export function useHotkey(
   const spec = typeof combo === 'string' ? combo : combo.join('|');
   const enabled = opts.enabled ?? true;
   const allowInInputs = opts.allowInInputs ?? false;
+  const capture = opts.page ?? false;
   useEffect(() => {
     if (!enabled) return;
     const combos = spec.split('|').map(parseCombo);
@@ -481,9 +513,9 @@ export function useHotkey(
       if (!allowInInputs && isTypingTarget(e.target)) return;
       if (combos.some((c) => comboMatches(c, e))) handlerRef.current(e);
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [spec, enabled, allowInInputs]);
+    window.addEventListener('keydown', onKey, { capture });
+    return () => window.removeEventListener('keydown', onKey, { capture });
+  }, [spec, enabled, allowInInputs, capture]);
 }
 
 // ---------------------------------------------------------------------------
@@ -526,6 +558,65 @@ export function useElementSize<T extends Element>(): [(el: T | null) => (() => v
     return () => ro.disconnect();
   }, []);
   return [ref, size];
+}
+
+/**
+ * Marks an element that scrolls sideways with data-more-start / data-more-end
+ * while content is hidden on that side (base.css fades that edge). Re-checks
+ * on scroll, on resize of the element or its items, and when `key` changes.
+ */
+export function useOverflowEdges(ref: RefObject<HTMLElement | null>, key?: unknown): void {
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const update = (): void => {
+      const edges = overflowEdges(el.scrollLeft, el.scrollWidth, el.clientWidth);
+      el.toggleAttribute('data-more-start', edges.start);
+      el.toggleAttribute('data-more-end', edges.end);
+    };
+    update();
+    el.addEventListener('scroll', update, { passive: true });
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    for (const child of Array.from(el.children)) ro.observe(child);
+    return () => {
+      el.removeEventListener('scroll', update);
+      ro.disconnect();
+    };
+  }, [ref, key]);
+}
+
+/**
+ * Scrolls a sideways-scrolling row so its item matching `selector` (the
+ * current tab or page) is fully visible, on mount and whenever `key` changes.
+ * Items that grow later (a count badge, a web font) can push it out again, so
+ * it re-checks when they resize, until the person scrolls or presses the row.
+ * Only the row scrolls, never the page.
+ */
+export function useRevealActive(ref: RefObject<HTMLElement | null>, selector: string, key: unknown): void {
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const reveal = (): void => {
+      const item = el.querySelector<HTMLElement>(selector);
+      if (!item || el.scrollWidth <= el.clientWidth) return;
+      const view = el.getBoundingClientRect();
+      const r = item.getBoundingClientRect();
+      const delta = revealDelta({ left: r.left, right: r.right }, { left: view.left, right: view.right }, 24);
+      if (delta !== 0) el.scrollLeft += delta;
+    };
+    reveal();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(reveal);
+    for (const child of Array.from(el.children)) ro.observe(child);
+    const stop = (): void => ro.disconnect();
+    const intents = ['pointerdown', 'wheel', 'touchstart', 'keydown'] as const;
+    for (const type of intents) el.addEventListener(type, stop, { passive: true });
+    return () => {
+      ro.disconnect();
+      for (const type of intents) el.removeEventListener(type, stop);
+    };
+  }, [ref, selector, key]);
 }
 
 /** Calls onDismiss on a pointer press outside `ref` or on Escape, while enabled. */

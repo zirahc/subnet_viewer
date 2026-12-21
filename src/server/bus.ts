@@ -8,20 +8,22 @@ import type { ChainNotice } from './chain/parseBlock.js';
  * - chain client: 'head' (best), 'finalized'
  * - indexer: 'txs' (fast and final)
  * - market: 'ticks', 'snapshot'
- * - alerts: 'alert'
- * - config store: 'config'
- * The HTTP layer forwards the relevant ones to browsers over SSE.
+ * - alerts: 'alert' (one per user the alert is for)
+ * - config store: 'config' (a user saved their config)
+ * The HTTP layer forwards the relevant ones to browsers over SSE ('alert' and
+ * 'config' only to the user's own connections).
  */
 export interface BusEvents {
   head: [{ number: number; hash: string }];
   finalized: [{ number: number; hash: string }];
   txs: [{ block: number; final: boolean; txs: TxRecord[] }];
-  /** Network-level chain events of a finalized block (registrations, dissolutions, owner changes). */
-  notices: [{ block: number; notices: ChainNotice[] }];
+  /** Network-level chain events of a finalized block (registrations, dissolutions, owner changes); ts is the block time. */
+  notices: [{ block: number; ts: number; notices: ChainNotice[] }];
   ticks: [{ block: number; ts: number; taoUsd: number | null; prices: Map<number, number> }];
   snapshot: [{ snapshot: MarketSnapshot; network: NetworkInfo }];
-  alert: [AlertRecord];
-  config: [AppConfig];
+  /** live=false: recorded while catching up (old trades, backfilled blocks): list it, do not toast it. */
+  alert: [{ userId: number; alert: AlertRecord; live: boolean }];
+  config: [{ userId: number; config: AppConfig }];
   status: [ServerStatus];
 }
 

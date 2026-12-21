@@ -5,11 +5,12 @@
 import { Link } from 'wouter';
 import type { AccountDetail, StakePosition, TrackedWallet } from '../../../shared/types';
 import { api } from '../../lib/api';
-import { fmtPct, fmtTao, fmtUsd, shortAddr } from '../../lib/format';
+import { windowCoverage } from '../../lib/coverage';
+import { fmtClock, fmtPct, fmtTao, fmtUsd, shortAddr } from '../../lib/format';
 import { useFetch, useMoney } from '../../lib/hooks';
 import { routes } from '../../lib/links';
 import { usePrefs } from '../../lib/prefs';
-import { useTaoUsd } from '../../lib/store';
+import { useStore, useTaoUsd } from '../../lib/store';
 import { CopyButton } from '../Address';
 import { IconArrowRight, IconRefresh } from '../icons';
 import { SubnetChip } from '../SubnetChip';
@@ -21,6 +22,12 @@ import css from './Wallets.module.css';
 
 const REFRESH_MS = 90_000;
 const TOP_POSITIONS = 3;
+const DAY_MS = 86_400_000;
+
+/** "Last active" without any indexed activity: nothing since the index starts (not "never"). */
+export function LastSeenNone({ indexOldestTs }: { indexOldestTs: number | null }) {
+  return <span className="t-muted">{indexOldestTs === null ? 'None indexed' : `None since ${fmtClock(indexOldestTs)}`}</span>;
+}
 
 /** Value per subnet (a wallet can stake on one subnet through several hotkeys). */
 function valueBySubnet(positions: readonly StakePosition[]): Array<{ netuid: number; valueTao: number }> {
@@ -29,9 +36,15 @@ function valueBySubnet(positions: readonly StakePosition[]): Array<{ netuid: num
   return [...by.entries()].map(([netuid, valueTao]) => ({ netuid, valueTao })).sort((a, b) => b.valueTao - a.valueTao);
 }
 
-/** "▲ BUY τ12.3 · ▼ SELL τ4.5": direction in words and arrows, ink only as a second cue. */
-export function FlowWords({ buy, sell }: { buy: number; sell: number }) {
-  if (buy === 0 && sell === 0) return <span className="t-muted">No trades</span>;
+/**
+ * "▲ BUY τ12.3 · ▼ SELL τ4.5": direction in words and arrows, ink only as a
+ * second cue. `since`: the index covers the window only from then, so "no
+ * trades" says since when.
+ */
+export function FlowWords({ buy, sell, since = null }: { buy: number; sell: number; since?: number | null }) {
+  if (buy === 0 && sell === 0) {
+    return <span className="t-muted">{since === null ? 'No trades' : `No trades since ${fmtClock(since)}`}</span>;
+  }
   return (
     <span className={css.flowWords}>
       <span className="t-up">▲ BUY {fmtTao(buy, { compact: true })}</span>
@@ -48,6 +61,8 @@ function Summary({ data }: { data: AccountDetail }) {
   const other = currency === 'usd' ? fmtTao(total) : taoUsd !== null ? fmtUsd(total * taoUsd) : null;
   const top = valueBySubnet(data.positions).slice(0, TOP_POSITIONS);
   const a = data.activity;
+  const indexOldestTs = useStore((st) => st.status?.indexer.oldestTs ?? null);
+  const day = windowCoverage({ windowMs: DAY_MS, now: data.fetchedAt, coveredFrom: a.coveredFrom24h, complete: a.complete24h, indexOldestTs });
   return (
     <>
       <div className={css.valueRow}>
@@ -65,12 +80,12 @@ function Summary({ data }: { data: AccountDetail }) {
         </div>
         <div className={css.fact}>
           <span className={css.factLabel}>Last active</span>
-          <span className={css.factValue}>{a.lastSeen === null ? '—' : <Age ts={a.lastSeen} suffix />}</span>
+          <span className={css.factValue}>{a.lastSeen === null ? <LastSeenNone indexOldestTs={indexOldestTs} /> : <Age ts={a.lastSeen} suffix />}</span>
         </div>
         <div className={css.fact}>
           <span className={css.factLabel}>24h trades</span>
           <span className={css.factValue}>
-            <FlowWords buy={a.buyTao24h} sell={a.sellTao24h} />
+            <FlowWords buy={a.buyTao24h} sell={a.sellTao24h} since={day.from} />
           </span>
         </div>
       </div>

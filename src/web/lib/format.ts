@@ -15,7 +15,10 @@ const NBSP = '\u00a0';
 type Num = number | null | undefined;
 
 export interface AmountOpts {
-  /** Abbreviate from 10K up (τ12.3K) instead of only from 1M up. */
+  /**
+   * Abbreviate large amounts (τ1.23K, τ12.3K) instead of only from 1M up, for
+   * tight places such as cards and list rows: TAO from 1K, alpha and USD from 10K.
+   */
   compact?: boolean;
   /** Prefix positive values with "+". */
   sign?: boolean;
@@ -63,13 +66,16 @@ function fixed(abs: number, decimals: number): string {
 // Amounts
 // ---------------------------------------------------------------------------
 
-/** TAO amount: "τ1,234.56", "τ12,346", "τ1.23M" (compact: "τ12.3K"), "τ0.0123". */
+/** Compact TAO amounts abbreviate from here up (τ1.23K). */
+export const TAO_COMPACT_FROM = 1000;
+
+/** TAO amount: "τ1,234.56", "τ12,346", "τ1.23M" (compact: "τ1.23K", "τ12.3K"), "τ0.0123". */
 export function fmtTao(v: Num, opts: AmountOpts = {}): string {
   if (!isFiniteNum(v)) return DASH;
   const abs = Math.abs(v);
   let body: string;
   if (opts.decimals !== undefined) body = fixed(abs, opts.decimals);
-  else if (abs >= 1e6 || (opts.compact && abs >= 1e4)) body = compactFmt.format(abs);
+  else if (abs >= 1e6 || (opts.compact && abs >= TAO_COMPACT_FROM)) body = compactFmt.format(abs);
   else if (abs >= 1e4) body = nf(0, 0).format(abs);
   else if (abs >= 1) body = nf(2, 2).format(abs);
   else if (abs === 0) body = '0';
@@ -143,6 +149,11 @@ export function fmtNum(v: Num, opts: { decimals?: number; sign?: boolean } = {})
   return `${signPrefix(v, body, opts.sign ?? false)}${body}`;
 }
 
+/** Count with its noun: plural(1, 'wallet') → "1 wallet", plural(3, 'subnet') → "3 subnets". */
+export function plural(n: number, one: string, many = `${one}s`): string {
+  return `${fmtNum(n)} ${n === 1 ? one : many}`;
+}
+
 /** Block number: "#9,768,133". */
 export function fmtBlock(n: Num): string {
   if (!isFiniteNum(n)) return DASH;
@@ -153,6 +164,71 @@ export function fmtBlock(n: Num): string {
 export function fmtValue(tao: Num, currency: 'tao' | 'usd', taoUsd: Num, opts: AmountOpts = {}): string {
   if (currency === 'usd' && isFiniteNum(taoUsd) && isFiniteNum(tao)) return fmtUsd(tao * taoUsd, opts);
   return fmtTao(tao, opts);
+}
+
+/** Smallest TAO amount a list shows as a number; smaller ones read "<τ0.0001". */
+export const TAO_DUST = 0.0001;
+/** Smallest pool share shown as a number; smaller ones read "<0.01%". */
+export const SHARE_FLOOR = 0.0001;
+
+/** Exact TAO amount to the rao (9 decimals), trailing zeros trimmed: "τ0.000000003". */
+export function fmtTaoExact(v: Num): string {
+  if (!isFiniteNum(v)) return DASH;
+  const abs = Math.abs(v);
+  const body = abs.toFixed(9).replace(/\.?0+$/, '');
+  return `${signPrefix(v, body, false)}τ${nf(0, 9).format(Number(body))}`;
+}
+
+/** A cell's text plus the exact value for its tooltip (null when the text is already exact enough). */
+export interface CellText {
+  text: string;
+  title: string | null;
+}
+
+/** TAO amount for a list cell: dust reads "<τ0.0001" with the exact amount as the title. */
+export function fmtTaoCell(v: Num, opts: AmountOpts = {}): CellText {
+  if (isFiniteNum(v) && v > 0 && v < TAO_DUST && opts.decimals === undefined) {
+    return { text: `<τ${TAO_DUST}`, title: fmtTaoExact(v) };
+  }
+  return { text: fmtTao(v, opts), title: null };
+}
+
+/**
+ * Pool share (fraction) for a list cell: a tiny share reads "<0.01%" instead of
+ * "0.00%", and a row that put no TAO through the pool (a burn) reads "—".
+ */
+export function fmtShareCell(fraction: Num): CellText {
+  if (fraction === 0) return { text: '—', title: 'No TAO went through the pool' };
+  if (isFiniteNum(fraction) && fraction > 0 && fraction < SHARE_FLOOR) {
+    return { text: `<${fmtPct(SHARE_FLOOR)}`, title: fmtPct(fraction, { decimals: 6 }) };
+  }
+  return { text: fmtPct(fraction), title: null };
+}
+
+const ALPHA_ONLY_VERB: Partial<Record<TxKind, string>> = { burn: 'burned', recycle: 'recycled' };
+
+/**
+ * The amount of a transaction row. Rows that move no TAO but do move alpha
+ * (burns, recycles, stake transfers) show the alpha ("1,234 α burned"; without
+ * the verb when `verb` is false, e.g. next to a BURN badge) instead of "τ0";
+ * TAO dust reads "<τ0.0001". `unit` says which amount the text shows.
+ */
+export function txAmountCell(
+  tx: Pick<TxRecord, 'tao' | 'alpha' | 'kind'>,
+  symbol: string,
+  opts: { compact?: boolean; verb?: boolean } = {},
+): CellText & { unit: 'tao' | 'alpha' } {
+  if (tx.tao === 0 && isFiniteNum(tx.alpha) && tx.alpha > 0) {
+    const verb = ALPHA_ONLY_VERB[tx.kind];
+    const amount = fmtAlpha(tx.alpha, symbol, { compact: opts.compact });
+    const exact = fmtAlpha(tx.alpha, symbol, { decimals: tx.alpha >= 1 ? 4 : 9 });
+    return {
+      text: verb && opts.verb !== false ? `${amount} ${verb}` : amount,
+      title: `No TAO moved: ${exact}${verb ? ` ${verb}` : ''}`,
+      unit: 'alpha',
+    };
+  }
+  return { ...fmtTaoCell(tx.tao, { compact: opts.compact }), unit: 'tao' };
 }
 
 // ---------------------------------------------------------------------------
@@ -218,6 +294,13 @@ export function fmtTimestamp(ts: Num): string {
   return isFiniteNum(ts) ? fullFmt.format(ts) : DASH;
 }
 
+const dateFmt = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+
+/** Local date: "Dec 20, 2026". */
+export function fmtDate(ts: Num): string {
+  return isFiniteNum(ts) ? dateFmt.format(ts) : DASH;
+}
+
 const clockFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const dayFmt = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 const monthFmt = new Intl.DateTimeFormat(undefined, { month: 'short', year: 'numeric' });
@@ -232,6 +315,13 @@ export function fmtClock(ts: Num, now: number = Date.now()): string {
 // ---------------------------------------------------------------------------
 // Identifiers
 // ---------------------------------------------------------------------------
+
+/** Up to two initials of a name ("Opentensor Foundation" → "OF"); null without letters or digits. */
+export function initialsOf(name: string | null | undefined): string | null {
+  const words = (name ?? '').match(/[\p{L}\p{N}]+/gu) ?? [];
+  const letters = words.slice(0, 2).map((w) => [...w][0].toUpperCase());
+  return letters.length > 0 ? letters.join('') : null;
+}
 
 /** "5F3sa2TJAWMqDhXG6jhV4N8ko9SxwGy8TpaNS1repo5EYjQX" → "5F3s…YjQX". */
 export function shortAddr(addr: string | null | undefined, head = 4, tail = 4): string {

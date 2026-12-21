@@ -15,8 +15,8 @@ import {
   type WindowStats,
 } from '../../shared/types.js';
 import type { Bus, BusEvents } from '../bus.js';
-import type { ChainClient } from '../chain/client.js';
-import { isPrunedStateError } from '../chain/client.js';
+import type { AtBlock, ChainClient } from '../chain/client.js';
+import { isPrunedStateError, isRateLimitError, rateLimitRetryMs } from '../chain/client.js';
 import { quoteChain, quoteOffline, type PoolState, type QuoteSide } from '../chain/quote.js';
 import {
   fetchLending,
@@ -30,8 +30,19 @@ import {
   type SubnetSnapshotRow,
 } from '../chain/snapshot.js';
 import type { ServerConfig } from '../config.js';
-import { CANDLE_MS, META, isPoolTrade, type CandleRow, type Db, type TxStats } from '../db.js';
+import { CANDLE_MS, META, isPoolTrade, type BucketCounters, type CandleRow, type Db, type TxStats } from '../db.js';
 import { createLogger, errMsg } from '../log.js';
+import {
+  NO_TRADES,
+  addCounters,
+  compactCandles,
+  compactedTo,
+  compactionCutoff,
+  moreComplete,
+  reopenCompactedHour,
+  type TradeCounters,
+} from './compaction.js';
+import { INDEX_GAPS_META, coveredSince, parseGaps, type IndexGap } from './indexGaps.js';
 
 const log = createLogger('market');
 
@@ -53,6 +64,8 @@ const BOOTSTRAP_CONCURRENCY = 3;
 const BOOTSTRAP_ATTEMPTS = 3;
 const BOOTSTRAP_RETRY_MS = 10 * MIN;
 const PRUNE_EVERY_MS = HOUR;
+const COMPACT_EVERY_MS = HOUR;
+const FIRST_COMPACT_MS = 2 * MIN;
 const STOP_WAIT_MS = 5_000;
 const WARN_EVERY_MS = 5 * MIN;
 
@@ -233,41 +246,99 @@ export function buildSpark(points: ReadonlyArray<{ t: number; c: number }>, now:
   return [...closes.values()].slice(-25);
 }
 
+/** Bucket layout of a candle series. */
+export interface CandleGrid {
+  /** Start of the bucket holding `t`. */
+  bucket(t: number): number;
+  /** Length of the bucket that starts at `b`. */
+  size(b: number): number;
+  /** Bucket length the index counts are grouped by before they are rolled up into buckets. */
+  step: number;
+}
+
 /**
- * Aggregates 5-minute rows (oldest first) into `tfMs` buckets. Volume and net
- * flow are counter differences between the closes of adjacent buckets (null
- * when the previous bucket is missing); buy/sell are sums of the indexed counters.
+ * `tfMs` buckets; for a timeframe shorter than an hour, hourly buckets before
+ * `hourlyBefore` (an hour boundary: compacted history holds one row per hour).
  */
-export function aggregateCandles(rows: readonly CandleRow[], tfMs: number): Candle[] {
-  const buckets: Array<{ candle: Candle; cumVol: number | null; cumFlow: number | null }> = [];
+export function candleGrid(tfMs: number, hourlyBefore = Number.NEGATIVE_INFINITY): CandleGrid {
+  if (tfMs >= HOUR || !Number.isFinite(hourlyBefore)) return { bucket: (t) => bucketStart(t, tfMs), size: () => tfMs, step: tfMs };
+  return {
+    bucket: (t) => bucketStart(t, t < hourlyBefore ? HOUR : tfMs),
+    size: (b) => (b < hourlyBefore ? HOUR : tfMs),
+    step: tfMs,
+  };
+}
+
+/** Trade counts from the transaction index per grid bucket, for the rows at or after `from`. */
+export interface IndexedCounters {
+  from: number;
+  byBucket: ReadonlyMap<number, TradeCounters>;
+}
+
+/**
+ * Aggregates candle rows (oldest first) into the buckets of `tf` (a length or a grid).
+ * Volume and net flow are counter differences between the closes of adjacent buckets
+ * (null when the previous bucket is missing). Buy/sell are the rows' stored counters;
+ * with `indexed`, the part of a bucket at or after `indexed.from` takes the index counts
+ * instead when those are more complete (they include trades made while no candle row
+ * existed, e.g. during downtime or backfill).
+ */
+export function aggregateCandles(rows: readonly CandleRow[], tf: number | CandleGrid, indexed?: IndexedCounters): Candle[] {
+  const grid = typeof tf === 'number' ? candleGrid(tf) : tf;
+  interface Bucket {
+    candle: Candle;
+    cumVol: number | null;
+    cumFlow: number | null;
+    /** Stored counters of the rows before / at or after indexed.from. */
+    older: TradeCounters;
+    recent: TradeCounters;
+  }
+  const buckets: Bucket[] = [];
   for (const r of rows) {
     if (r.o === null || r.h === null || r.l === null || r.c === null) continue;
-    const t = bucketStart(r.t, tfMs);
+    const t = grid.bucket(r.t);
     let b = buckets[buckets.length - 1];
     if (!b || b.candle.t !== t) {
       const candle: Candle = { t, o: r.o, h: r.h, l: r.l, c: r.c, volTao: null, netFlowTao: null, buyTao: 0, sellTao: 0, taoIn: null, marketCap: null };
-      b = { candle, cumVol: null, cumFlow: null };
+      b = { candle, cumVol: null, cumFlow: null, older: { ...NO_TRADES }, recent: { ...NO_TRADES } };
       buckets.push(b);
     }
     const c = b.candle;
     c.h = Math.max(c.h, r.h);
     c.l = Math.min(c.l, r.l);
     c.c = r.c;
-    c.buyTao += r.buyTao;
-    c.sellTao += r.sellTao;
+    if (indexed && r.t >= indexed.from) b.recent = addCounters(b.recent, r);
+    else b.older = addCounters(b.older, r);
     if (r.taoIn !== null) c.taoIn = r.taoIn;
     if (r.mcap !== null) c.marketCap = r.mcap;
     if (r.cumVol !== null) b.cumVol = r.cumVol;
     if (r.cumFlow !== null) b.cumFlow = r.cumFlow;
   }
+  for (const b of buckets) {
+    const t = b.candle.t;
+    const counted = indexed && t + grid.size(t) > indexed.from ? indexed.byBucket.get(t) : undefined;
+    const recent = counted ? moreComplete(b.recent, counted) : b.recent;
+    b.candle.buyTao = b.older.buyTao + recent.buyTao;
+    b.candle.sellTao = b.older.sellTao + recent.sellTao;
+  }
   for (let i = 1; i < buckets.length; i++) {
     const prev = buckets[i - 1];
     const cur = buckets[i];
-    if (prev.candle.t !== cur.candle.t - tfMs) continue;
+    if (prev.candle.t + grid.size(prev.candle.t) !== cur.candle.t) continue;
     if (prev.cumVol !== null && cur.cumVol !== null && cur.cumVol >= prev.cumVol) cur.candle.volTao = cur.cumVol - prev.cumVol;
     if (prev.cumFlow !== null && cur.cumFlow !== null) cur.candle.netFlowTao = cur.cumFlow - prev.cumFlow;
   }
   return buckets.map((b) => b.candle);
+}
+
+/** Index counts (grouped by `grid.step`) rolled up into the grid's buckets. */
+export function rollUpCounters(counts: readonly BucketCounters[], grid: CandleGrid): Map<number, TradeCounters> {
+  const out = new Map<number, TradeCounters>();
+  for (const c of counts) {
+    const b = grid.bucket(c.t);
+    out.set(b, addCounters(out.get(b) ?? NO_TRADES, c));
+  }
+  return out;
 }
 
 /** Series rebased to 100 at its first positive point. */
@@ -279,17 +350,26 @@ export function indexTo100(points: ReadonlyArray<{ t: number; v: number }>): Arr
 }
 
 /**
+ * Candle bucket of a bootstrap sample taken at `s`: the chain state at time s closes
+ * the 5-minute bucket that ends at s, so the sample is stored there, whichever side
+ * of s the block it read landed on.
+ */
+export function sampleBucket(s: number): number {
+  return bucketStart(s - 1);
+}
+
+/**
  * Sample times for the price-history bootstrap: every 15 minutes over the last
  * min(24, hours) hours, then hourly back to `hours` (plus one step, so the
- * longest window has a baseline). Buckets already in `covered` are skipped.
- * Newest first, the last 24 h before the rest.
+ * longest window has a baseline). Samples whose bucket (sampleBucket) is in
+ * `covered` are skipped. Newest first, the last 24 h before the rest.
  */
 export function planHistorySamples(opts: { now: number; hours: number; covered: ReadonlySet<number> }): number[] {
   const { now, hours, covered } = opts;
   const out: number[] = [];
   const seen = new Set<number>();
   const add = (s: number): void => {
-    const b = bucketStart(s);
+    const b = sampleBucket(s);
     if (covered.has(b) || seen.has(b)) return;
     seen.add(b);
     out.push(s);
@@ -301,9 +381,8 @@ export function planHistorySamples(opts: { now: number; hours: number; covered: 
   return out;
 }
 
-/** Candle rows (o = h = l = c = price) for one light snapshot. */
-export function lightCandles(light: LightSnapshot): CandleRow[] {
-  const t = bucketStart(light.ts);
+/** Candle rows (o = h = l = c = price) of one light snapshot, in bucket `t` (default: the bucket of its block time). */
+export function lightCandles(light: LightSnapshot, t = bucketStart(light.ts)): CandleRow[] {
   return light.rows.map((r) => ({
     netuid: r.netuid,
     t,
@@ -322,6 +401,51 @@ export function lightCandles(light: LightSnapshot): CandleRow[] {
     buys: 0,
     sells: 0,
   }));
+}
+
+/** Chain values of a stored candle that a bootstrap sample can fill in when they are missing. */
+const SAMPLE_FILLED = ['taoIn', 'alphaIn', 'alphaOut', 'cumVol', 'cumFlow', 'mcap'] as const satisfies ReadonlyArray<keyof CandleRow>;
+
+/**
+ * A bootstrap sample against the rows already stored in its bucket: rows for subnets
+ * without one are inserted; an existing row (e.g. a live candle whose snapshot lacked
+ * the flow counter) keeps its prices and counters and only gains the chain values it
+ * is missing.
+ */
+export function mergeSampleRows(sample: readonly CandleRow[], existing: ReadonlyMap<number, CandleRow>): { insert: CandleRow[]; update: CandleRow[] } {
+  const insert: CandleRow[] = [];
+  const update: CandleRow[] = [];
+  for (const r of sample) {
+    const e = existing.get(r.netuid);
+    if (!e) {
+      insert.push(r);
+      continue;
+    }
+    if (!SAMPLE_FILLED.some((k) => e[k] === null && r[k] !== null)) continue;
+    const merged: CandleRow = { ...e };
+    for (const k of SAMPLE_FILLED) merged[k] = e[k] ?? r[k];
+    update.push(merged);
+  }
+  return { insert, update };
+}
+
+/**
+ * Bucket times (from the root rows, which every sample and snapshot has) whose
+ * candles carry the flow counter: buckets without it are sampled again.
+ */
+export function flowCoveredBuckets(rootRows: readonly CandleRow[]): Set<number> {
+  return new Set(rootRows.filter((r) => r.cumFlow !== null).map((r) => r.t));
+}
+
+/**
+ * Start of the index coverage a window's statistics are computed from: `indexStart`
+ * while the window is fully indexed (stable, so cached window bodies stay valid),
+ * else where its contiguous coverage begins (after the last gap reaching into it).
+ */
+export function windowIndexStart(indexStart: number | null, gaps: readonly IndexGap[], start: number, end: number): number | null {
+  const from = coveredSince(indexStart, gaps, start, end);
+  if (from === null) return null;
+  return from > start ? from : indexStart;
 }
 
 export interface SummaryExtras {
@@ -437,7 +561,7 @@ export function parseCoinGeckoUsd(body: unknown): number | null {
 // ---------------------------------------------------------------------------
 
 export type MarketConfig = Pick<ServerConfig, 'historyBootstrap' | 'historyBootstrapHours' | 'candleRetentionDays'>;
-type Chain = Pick<ChainClient, 'api' | 'ready' | 'withHistory' | 'archive'>;
+type Chain = Pick<ChainClient, 'api' | 'ready' | 'withHistory' | 'archive' | 'atBlock' | 'archiveCooldownMs' | 'learnVersions'>;
 type Head = BusEvents['head'][0];
 
 /** Aggregates of a long window over rows up to `at` (candles) / `block` (transactions). */
@@ -499,6 +623,7 @@ export class MarketService {
   readonly #bodies: Partial<Record<WindowKey, WindowBody>> = {};
   #sparkBody: { at: number; closes: Map<number, Array<{ t: number; c: number }>> } | null = null;
 
+  #compactBusy = false;
   #bootRunning = false;
   #bootReady = false;
   #bootTotal = 0;
@@ -506,6 +631,9 @@ export class MarketService {
   #bootRetry: NodeJS.Timeout | null = null;
 
   #warnedAt = new Map<string, number>();
+
+  /** api.at with the runtime versions ChainClient knows. */
+  readonly #at: AtBlock = (api, hash, n) => this.#chain.atBlock(hash, n, api);
 
   constructor(chain: Chain, db: Db, bus: Bus, cfg: MarketConfig) {
     this.#chain = chain;
@@ -527,7 +655,11 @@ export class MarketService {
     prune.unref();
     const firstPrune = setTimeout(() => this.#pruneCandles(), MIN);
     firstPrune.unref();
-    this.#timers.push(prune, firstPrune);
+    const compact = setInterval(() => this.#track(this.#compact()), COMPACT_EVERY_MS);
+    compact.unref();
+    const firstCompact = setTimeout(() => this.#track(this.#compact()), FIRST_COMPACT_MS);
+    firstCompact.unref();
+    this.#timers.push(prune, firstPrune, compact, firstCompact);
   }
 
   /** Stops handlers and timers, waits briefly for running work, then persists the live candles. */
@@ -610,7 +742,9 @@ export class MarketService {
   /**
    * Candles of one subnet, oldest first. Defaults to the last day (5m), week (1h),
    * month (4h) or 90 days (1d); at most 1,500 candles; never older than the
-   * subnet's registration (netuids are reused).
+   * subnet's registration (netuids are reused). History older than the compaction
+   * cutoff (~8 days) is hourly, so 5m candles there are hourly ones. Buy/sell come
+   * from the transaction index for the rows not compacted yet.
    */
   getCandles(netuid: number, tf: Timeframe, from?: number, to?: number): Candle[] {
     const tfMs = TIMEFRAME_MS[tf];
@@ -620,15 +754,36 @@ export class MarketService {
     const born = this.#bornAt(netuid);
     if (born !== null) start = Math.max(start, born);
     if (!(start <= end)) return [];
-    const first = bucketStart(start, tfMs);
+    const grid = candleGrid(tfMs, compactionCutoff(now));
+    const first = grid.bucket(start);
     // one extra bucket so the first candle's volume has a previous close
-    const rows = this.#db.candleRange(netuid, first - tfMs, end).filter((r) => born === null || r.t >= born);
+    const lookback = grid.bucket(first - 1);
+    const rows = this.#db.candleRange(netuid, lookback, end).filter((r) => born === null || r.t >= born);
     const live = this.#live.get(netuid);
-    if (live && live.t >= first - tfMs && live.t <= end) {
+    if (live && live.t >= lookback && live.t <= end) {
       if (rows.length > 0 && rows[rows.length - 1].t === live.t) rows[rows.length - 1] = live;
       else if (rows.length === 0 || rows[rows.length - 1].t < live.t) rows.push(live);
     }
-    return aggregateCandles(rows, tfMs).filter((c) => c.t >= first);
+    const indexed = this.#indexedCounters(netuid, grid, Math.max(lookback, born ?? lookback), end);
+    return aggregateCandles(rows, grid, indexed).filter((c) => c.t >= first);
+  }
+
+  /**
+   * Index counts per grid bucket from `from` (or the compaction frontier, if later: the
+   * compacted rows carry final counters) through the bucket holding `end`. One query on
+   * the subnet's rows of that range.
+   */
+  #indexedCounters(netuid: number, grid: CandleGrid, from: number, end: number): IndexedCounters | undefined {
+    try {
+      const since = Math.max(from, compactedTo(this.#db) ?? from);
+      const last = grid.bucket(end);
+      const until = last + grid.size(last);
+      if (!(since < until)) return undefined;
+      return { from: since, byBucket: rollUpCounters(this.#db.tradeCounters(netuid, since, until, grid.step), grid) };
+    } catch (e) {
+      log.error(`trade counters of SN${netuid} unavailable: ${errMsg(e)}`);
+      return undefined;
+    }
   }
 
   /** Price series of up to 8 known subnets, each rebased to 100 at its first point. */
@@ -699,7 +854,8 @@ export class MarketService {
     this.#snapshotBusy = true;
     this.#headsSinceSnapshot = 0;
     try {
-      const snap = await takeSnapshot(this.#chain.api, head.hash);
+      // items that fail to load keep the last snapshot's values
+      const snap = await takeSnapshot(this.#chain.api, head.hash, { at: this.#at, blockNumber: head.number, previous: this.#snapshot });
       if (this.#stopped || (this.#snapshot && snap.block <= this.#snapshot.block)) return;
       this.#onSnapshot(snap);
     } catch (e) {
@@ -892,9 +1048,14 @@ export class MarketService {
     if (this.#stopped) return;
     const buckets = new Set<number>();
     for (const tx of txs) if (isPoolTrade(tx)) buckets.add(bucketStart(tx.ts));
+    if (buckets.size === 0) return;
     try {
+      const frontier = compactedTo(this.#db);
       for (const b of buckets) {
         if (b === this.#liveBucket) this.#setLiveCounters();
+        // a skipped block indexed late, in compacted history: the next pass recounts that hour
+        // (refreshing the 5-minute bucket would overwrite a compacted row's hourly counters)
+        else if (frontier !== null && b < frontier) reopenCompactedHour(this.#db, b);
         else this.#db.refreshCandleCounters(b, b + CANDLE_MS);
       }
     } catch (e) {
@@ -908,6 +1069,24 @@ export class MarketService {
       if (removed > 0) log.info(`pruned ${removed} candles older than ${this.#cfg.candleRetentionDays} days`);
     } catch (e) {
       log.error(`candle pruning failed: ${errMsg(e)}`);
+    }
+  }
+
+  /** Background pass: 5-minute candles older than the compaction cutoff become hourly rows. */
+  async #compact(): Promise<void> {
+    if (this.#compactBusy || this.#stopped) return;
+    this.#compactBusy = true;
+    try {
+      const t0 = Date.now();
+      const r = await compactCandles(this.#db, t0, { signal: this.#ac.signal });
+      if (r.removed > 0) {
+        const secs = ((Date.now() - t0) / 1000).toFixed(1);
+        log.info(`compacted ${r.removed} candles older than 8 days into ${r.written} hourly rows (${r.batches} batches, ${secs} s)`);
+      }
+    } catch (e) {
+      log.error(`candle compaction failed: ${errMsg(e)}`);
+    } finally {
+      this.#compactBusy = false;
     }
   }
 
@@ -968,16 +1147,23 @@ export class MarketService {
   #rebuildSummaries(snap: MarketSnapshot, usd: UsdPrice): void {
     const now = snap.ts;
     const data = {} as Record<WindowKey, WindowData>;
-    let indexStart: number | null = null;
+    // per window: a window reaching into a gap of the index counts trades only since that gap
+    const starts: Record<WindowKey, number | null> = { '1h': null, '24h': null, '7d': null };
     let closes = new Map<number, Array<{ t: number; c: number }>>();
     try {
-      indexStart = this.#indexStart();
-      for (const key of WINDOW_KEYS) data[key] = this.#windowData(key, now, indexStart);
+      const indexStart = this.#indexStart();
+      const gaps = parseGaps(this.#db.getMeta(INDEX_GAPS_META));
+      for (const key of WINDOW_KEYS) {
+        starts[key] = windowIndexStart(indexStart, gaps, now - WINDOW_MS[key], now);
+        data[key] = this.#windowData(key, now, starts[key]);
+      }
       closes = this.#sparkCloses(now);
     } catch (e) {
       log.error(`window statistics unavailable: ${errMsg(e)}`);
-      for (const key of WINDOW_KEYS) data[key] = { bases: new Map(), highLow: new Map(), trades: null };
-      indexStart = null;
+      for (const key of WINDOW_KEYS) {
+        data[key] = { bases: new Map(), highLow: new Map(), trades: null };
+        starts[key] = null;
+      }
     }
 
     const summaries = new Map<number, SubnetSummary>();
@@ -988,7 +1174,7 @@ export class MarketService {
       let lastTradeAt: number | null = null;
       for (const key of WINDOW_KEYS) {
         const w = data[key];
-        const trades = this.#tradesFor(row.netuid, w, now - WINDOW_MS[key], bornAt, indexStart, tradable);
+        const trades = this.#tradesFor(row.netuid, w, now - WINDOW_MS[key], bornAt, starts[key], tradable);
         if (key === '7d') lastTradeAt = trades?.lastTradeAt ?? null;
         windows[key] = computeWindow({
           now,
@@ -1000,7 +1186,7 @@ export class MarketService {
           base: w.bases.get(row.netuid),
           range: w.highLow.get(row.netuid),
           trades,
-          indexStart,
+          indexStart: starts[key],
           bornAt,
           tradable,
         });
@@ -1045,7 +1231,8 @@ export class MarketService {
     try {
       const ref = { block: snap.block, ts: snap.ts };
       const hours = Math.min(this.#cfg.historyBootstrapHours, this.#cfg.candleRetentionDays * 24);
-      const covered = this.#db.bucketsSince(ref.ts - (hours + 2) * HOUR);
+      // a bucket counts as covered only with the flow counter (netFlow windows need it)
+      const covered = flowCoveredBuckets(this.#db.candleRange(ROOT_NETUID, ref.ts - (hours + 2) * HOUR, ref.ts));
       const plan = planHistorySamples({ now: ref.ts, hours, covered });
       this.#bootTotal = plan.length;
       this.#bootDone = 0;
@@ -1055,6 +1242,9 @@ export class MarketService {
       }
       log.info(`history bootstrap: ${plan.length} samples over the last ${hours} h`);
       const t0 = Date.now();
+      // runtime versions of the sampled range first: each sample then needs no extra round trips for its metadata
+      const blocks = plan.map((s) => Math.max(1, estimateBlock(s, ref)));
+      await this.#chain.learnVersions(Math.min(...blocks), Math.max(...blocks), { background: true });
       let next = 0;
       let abort = false;
       const worker = async (): Promise<void> => {
@@ -1084,10 +1274,15 @@ export class MarketService {
     }
   }
 
-  /** One light snapshot near `s`, stored as candles. 'no-history': pruned state and no archive. */
+  /**
+   * One light snapshot near `s`, stored as the candles of sampleBucket(s) (missing
+   * rows inserted, missing chain values of existing rows filled in). 'no-history':
+   * pruned state and no archive. Rate-limit answers are waited out and do not count
+   * as attempts.
+   */
   async #bootstrapSample(s: number, ref: { block: number; ts: number }): Promise<'ok' | 'failed' | 'no-history'> {
     let block = Math.max(1, estimateBlock(s, ref));
-    for (let attempt = 1; attempt <= BOOTSTRAP_ATTEMPTS; attempt++) {
+    for (let attempt = 1, limited = 0; attempt <= BOOTSTRAP_ATTEMPTS; ) {
       try {
         let light = await this.#lightSnapshotAt(block);
         const drift = light.ts - s;
@@ -1097,31 +1292,51 @@ export class MarketService {
           light = await this.#lightSnapshotAt(block);
         }
         if (this.#stopped) return 'failed';
-        const rows = lightCandles(light);
-        const t = bucketStart(light.ts);
-        const inserted = this.#db.transaction(() => {
-          const n = this.#db.insertMissingCandles(rows);
-          this.#db.refreshCandleCounters(t, t + CANDLE_MS);
-          return n;
+        const t = sampleBucket(s);
+        const rows = lightCandles(light, t);
+        const changed = this.#db.transaction(() => {
+          const { insert, update } = mergeSampleRows(rows, this.#db.candlesAtOrBefore(t, t));
+          const n = this.#db.insertMissingCandles(insert);
+          this.#db.upsertCandles(update);
+          const frontier = compactedTo(this.#db);
+          // behind the compaction frontier the next pass merges the hour and counts its trades
+          // (a refresh of this bucket would overwrite a compacted row's hourly counters)
+          if (frontier === null || t >= frontier) this.#db.refreshCandleCounters(t, t + CANDLE_MS);
+          else if (n + update.length > 0) reopenCompactedHour(this.#db, t);
+          return n + update.length;
         });
-        if (inserted > 0) this.#dropCachedBodies();
+        if (changed > 0) this.#dropCachedBodies();
         return 'ok';
       } catch (e) {
         if (this.#stopped) return 'failed';
+        if (isRateLimitError(e)) {
+          // the archive's budget: withHistory waits out its cooldown; never give the sample up for it
+          limited++;
+          const cooldown = this.#chain.archiveCooldownMs;
+          if (!(await this.#sleep(cooldown > 0 ? Math.min(cooldown, rateLimitRetryMs(limited)) : rateLimitRetryMs(limited)))) return 'failed';
+          continue;
+        }
+        limited = 0;
         if (isPrunedStateError(e) && !(await this.#chain.archive())) return 'no-history';
         this.#warn('bootstrap', `history sample #${block} (attempt ${attempt}) failed: ${errMsg(e)}`);
         if (attempt < BOOTSTRAP_ATTEMPTS && !(await this.#sleep(1_000 * 2 ** attempt))) return 'failed';
+        attempt++;
       }
     }
     return 'failed';
   }
 
+  /** Light snapshot of `block`; a background history read that yields the archive to the indexer. */
   #lightSnapshotAt(block: number): Promise<LightSnapshot> {
-    return this.#chain.withHistory(async (api: ApiPromise) => {
-      const hash = await api.rpc.chain.getBlockHash(block);
-      if (hash.isEmpty) throw new Error(`block ${block} not found`);
-      return takeLightSnapshot(api, hash.toHex());
-    }, block);
+    return this.#chain.withHistory(
+      async (api: ApiPromise) => {
+        const hash = await api.rpc.chain.getBlockHash(block);
+        if (hash.isEmpty) throw new Error(`block ${block} not found`);
+        return takeLightSnapshot(api, hash.toHex(), { at: this.#at, blockNumber: block });
+      },
+      block,
+      { background: true },
+    );
   }
 
   #warn(key: string, msg: string): void {

@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
+// The server's own CSV builder: the browser export must produce the same file.
+import { txsToCsv } from '../../../server/http/csv';
 import type { TxKind, TxPage, TxQuery, TxRecord } from '../../../shared/types';
 import { TX_KIND_LABELS } from '../../lib/format';
-import { csvCell, exportFileName, txCsv } from './csv';
+import { csvCell, exportFileName, TX_CSV_HEADER, txCsv } from './csv';
 import {
+  ACTIVITY_KINDS,
   DEFAULT_FEED_FILTER,
   KIND_GROUPS,
   MAX_NETUID_FANOUT,
@@ -17,6 +20,7 @@ import {
   parseFeedParams,
   planFeed,
   planKey,
+  WALLET_FEED_FILTER,
 } from './feedFilter';
 import type { FeedContext, FeedFilter, FeedScope, FeedSide, KindGroup } from './feedFilter';
 import { FLOW_MINUTES, flowBuckets, flowDomain, isPoolTrade, niceCeil } from './flow';
@@ -79,8 +83,9 @@ function ctx(over: Partial<FeedContext> = {}): FeedContext {
   return { watchlist: new Set(), tracked: new Set(), address: null, ...over };
 }
 
+/** Every kind unless the test picks a group (the feed's own default leaves TAO transfers out). */
 function filter(over: Partial<FeedFilter> = {}): FeedFilter {
-  return { ...DEFAULT_FEED_FILTER, ...over };
+  return { ...DEFAULT_FEED_FILTER, group: 'all', ...over };
 }
 
 function mulberry32(seed: number): () => number {
@@ -166,6 +171,36 @@ describe('kind groups', () => {
   });
 });
 
+describe('TAO transfers', () => {
+  const transfer = tx(1, 1, { kind: 'tao_transfer', side: 'neutral', netuid: null, tao: 500 });
+
+  it('are left out of the live feed by default but stay one pick away', () => {
+    expect(ACTIVITY_KINDS).not.toContain('tao_transfer');
+    expect([...ACTIVITY_KINDS, 'tao_transfer'].sort()).toEqual([...ALL_KINDS].sort());
+    expect(matchesFeed(transfer, DEFAULT_FEED_FILTER, ctx())).toBe(false);
+    expect(matchesFeed(tx(1, 2), DEFAULT_FEED_FILTER, ctx())).toBe(true);
+    expect(matchesFeed(transfer, { ...DEFAULT_FEED_FILTER, group: 'all' }, ctx())).toBe(true);
+    expect(matchesFeed(transfer, { ...DEFAULT_FEED_FILTER, group: 'transfers' }, ctx())).toBe(true);
+    expect(planFeed(DEFAULT_FEED_FILTER, ctx())).toEqual({ queries: [{ kinds: [...ACTIVITY_KINDS] }], exact: true, empty: null });
+  });
+
+  it('keep the default out of the URL and offer a reset from "All kinds"', () => {
+    expect(parseFeedParams(new URLSearchParams('')).group).toBe('activity');
+    const all = parseFeedParams(new URLSearchParams('kind=all'));
+    expect(all.group).toBe('all');
+    expect(feedParams(all).toString()).toBe('kind=all');
+    expect(isNarrowed(all)).toBe(true);
+  });
+
+  it('count on a wallet page, whose default is every kind', () => {
+    expect(parseFeedParams(new URLSearchParams(''), WALLET_FEED_FILTER).group).toBe('all');
+    expect(feedParams(WALLET_FEED_FILTER, WALLET_FEED_FILTER).toString()).toBe('');
+    expect(feedParams({ ...WALLET_FEED_FILTER, group: 'activity' }, WALLET_FEED_FILTER).toString()).toBe('kind=activity');
+    expect(isNarrowed(WALLET_FEED_FILTER, WALLET_FEED_FILTER)).toBe(false);
+    expect(matchesFeed(transfer, WALLET_FEED_FILTER, ctx({ address: transfer.coldkey ?? '' }))).toBe(true);
+  });
+});
+
 describe('feed URL params', () => {
   it('round-trips a full filter', () => {
     const f = parseFeedParams(new URLSearchParams('scope=owners&sn=12,4,8-11,64&kind=trades&side=sell&min=15&pending=0'));
@@ -199,7 +234,7 @@ describe('feed URL params', () => {
 
   it('knows when a filter narrows the feed', () => {
     expect(isNarrowed(DEFAULT_FEED_FILTER)).toBe(false);
-    expect(isNarrowed(filter({ pending: false }))).toBe(false);
+    expect(isNarrowed({ ...DEFAULT_FEED_FILTER, pending: false })).toBe(false);
     expect(isNarrowed(filter({ minTao: 1 }))).toBe(true);
     expect(isNarrowed(filter({ scope: 'tracked' }))).toBe(true);
   });
@@ -243,7 +278,7 @@ describe('matchesFeed', () => {
 
 describe('planFeed', () => {
   it('maps the filter to one exact query when it can', () => {
-    expect(planFeed(DEFAULT_FEED_FILTER, ctx())).toEqual({ queries: [{}], exact: true, empty: null });
+    expect(planFeed(filter(), ctx())).toEqual({ queries: [{}], exact: true, empty: null });
     const plan = planFeed(filter({ scope: 'owners', netuids: [64], group: 'trades', side: 'buy', minTao: 40 }), ctx());
     expect(plan).toEqual({
       queries: [{ kinds: ['buy', 'sell'], side: 'buy', minTao: 40, ownerOnly: true, netuid: 64 }],
@@ -306,7 +341,7 @@ describe('planFeed', () => {
       const f = filter({
         scope: pick<FeedScope>(['all', 'watchlist', 'owners', 'tracked']),
         netuids: pick(netuidSets),
-        group: pick<KindGroup>(['all', 'trades', 'moves', 'root', 'lending', 'orders', 'protocol', 'transfers']),
+        group: pick<KindGroup>(['activity', 'all', 'trades', 'moves', 'root', 'lending', 'orders', 'protocol', 'transfers']),
         side: pick<FeedSide>(['all', 'buy', 'sell']),
         minTao: pick([null, 10, 50]),
       });
@@ -459,18 +494,42 @@ describe('csv', () => {
     expect(csvCell('=HYPERLINK("x")')).toBe(`"'=HYPERLINK(""x"")"`);
     expect(csvCell('-1')).toBe("'-1");
     expect(csvCell('@cmd')).toBe("'@cmd");
+    // Edge spaces would be lost by some readers, so such cells are quoted.
+    expect(csvCell(' padded')).toBe('" padded"');
+    expect(csvCell('trailing ')).toBe('"trailing "');
   });
 
-  it('writes one line per row under a header', () => {
-    const text = txCsv([tx(100, 2, { poolPct: 0.0125, extIndex: 7 })]);
+  it('writes the columns of the server export, one line per row', () => {
+    const text = txCsv([tx(100, 2, { poolPct: 0.0125, extIndex: 7, extHash: '0xabc', orderType: 'limit' })]);
     const [header, line, end] = text.split('\r\n');
-    expect(header.split(',').slice(0, 4)).toEqual(['time', 'block', 'id', 'kind']);
-    const cells = line.split(',');
-    expect(cells[0]).toBe(new Date(100 * 12_000).toISOString());
-    expect(cells[header.split(',').indexOf('pool_pct')]).toBe('1.25');
-    expect(cells[header.split(',').indexOf('extrinsic')]).toBe('100-7');
-    expect(cells[header.split(',').indexOf('coldkey')]).toBe(W1);
+    expect(header).toBe(
+      'id,time_utc,block,kind,side,netuid,origin_netuid,dest_netuid,coldkey,dest_coldkey,hotkey,dest_hotkey,tao,alpha,' +
+        'price_tao_per_alpha,fee,fee_unit,pool_pct,is_owner,shielded,success,via,order_type,call,signer,extrinsic_index,extrinsic_hash',
+    );
+    expect(header.split(',')).toEqual(TX_CSV_HEADER);
+    const values = line.split(',');
+    const cell = (name: string): string => values[TX_CSV_HEADER.indexOf(name)];
+    expect(values).toHaveLength(TX_CSV_HEADER.length);
+    expect(cell('id')).toBe('100-2-0');
+    expect(cell('time_utc')).toBe(new Date(100 * 12_000).toISOString());
+    expect(cell('price_tao_per_alpha')).toBe('0.05');
+    expect(cell('pool_pct')).toBe('1.25');
+    expect(cell('extrinsic_index')).toBe('7');
+    expect(cell('extrinsic_hash')).toBe('0xabc');
+    expect(cell('order_type')).toBe('limit');
+    expect(cell('coldkey')).toBe(W1);
+    expect(cell('dest_coldkey')).toBe('');
     expect(end).toBe('');
+  });
+
+  it('builds the same file as the server export for the same rows', () => {
+    const rows = [
+      tx(100, 2, { poolPct: 0.0125, extIndex: 7, extHash: '0xabc', orderType: 'limit', isOwner: true }),
+      tx(101, 0, { kind: 'transfer', side: 'neutral', poolPct: null, price: null, fee: null, feeUnit: null, extIndex: null }),
+      tx(102, 1, { call: ' padded ', signer: '=cmd', via: 'a "b", c', hotkey: W2, destColdkey: W3, success: false, shielded: true }),
+    ];
+    expect(txCsv(rows)).toBe(txsToCsv(rows));
+    expect(txCsv([])).toBe(txsToCsv([]));
   });
 
   it('names export files with a local timestamp', () => {

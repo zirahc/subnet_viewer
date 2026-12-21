@@ -12,6 +12,7 @@ import type {
   WatchItem,
 } from '../../shared/types.js';
 import { ROOT_NETUID } from '../../shared/types.js';
+import type { ChainNotice } from '../chain/parseBlock.js';
 import { isPoolTrade } from '../db.js';
 
 /**
@@ -19,7 +20,7 @@ import { isPoolTrade } from '../db.js';
  * data and persisted state, and applies cooldowns, dedupe and output.
  */
 
-/** A trade of at least this fraction of the pool is critical whatever its TAO size. */
+/** A trade of at least this fraction of the pool is a whale trade whatever its TAO size. */
 export const WHALE_POOL_FRACTION = 0.01;
 /** Gate distance must pass 1 by this much to flip sides (no flapping around the bar). */
 export const GATE_HYSTERESIS = 0.01;
@@ -153,10 +154,20 @@ function isIncoming(g: TxGroup): boolean {
 }
 
 /**
- * Which rule (owner > wallet > large trade) a group triggers, with severity and
- * push; null when none. Owner exits and whale-sized trades (>= whaleTao or >= 1% of
- * the pool) are critical, other threshold-sized trades warning, the rest info. A
- * minPoolPct of 0 turns the pool-size criterion off.
+ * Severity of a matched trade alert. Critical: the owner exits (sells, or transfers
+ * stake to another coldkey). Warning: whale trades (>= whaleTao or >= 1% of the pool,
+ * tracked wallets' included) and owner buys. Info: everything else (other large trades,
+ * other tracked-wallet activity, stake the owner receives).
+ */
+export function txSeverity(m: { ownerExit: boolean; ownerBuy: boolean; whale: boolean }): AlertSeverity {
+  if (m.ownerExit) return 'critical';
+  return m.whale || m.ownerBuy ? 'warning' : 'info';
+}
+
+/**
+ * Which rule (owner > wallet > large trade) a group triggers, with severity
+ * (txSeverity) and push; null when none. A minPoolPct of 0 turns the pool-size
+ * criterion off.
  */
 export function matchTx(g: TxGroup, ctx: RuleContext): TxMatch | null {
   const a = ctx.alerts;
@@ -170,6 +181,7 @@ export function matchTx(g: TxGroup, ctx: RuleContext): TxMatch | null {
   const ownerReceives = owner !== null && !ownerActs && incoming && g.destColdkey === owner;
   const transferOut = g.kind === 'transfer' && g.destColdkey !== null && g.destColdkey !== g.coldkey;
   const ownerExit = ownerActs && (g.side === 'sell' || transferOut);
+  const ownerBuy = ownerActs && g.side === 'buy';
 
   const actingWallet = senderActs && g.coldkey !== null ? ctx.wallets.get(g.coldkey) : undefined;
   const receivingWallet = !actingWallet && incoming && g.destColdkey !== null ? ctx.wallets.get(g.destColdkey) : undefined;
@@ -192,7 +204,7 @@ export function matchTx(g: TxGroup, ctx: RuleContext): TxMatch | null {
   if (!ownerHit && !walletHit && !largeHit) return null;
 
   const kind: TxAlertKind = ownerHit ? 'owner' : walletHit ? 'wallet' : 'large_tx';
-  const severity: AlertSeverity = ownerExit || whale ? 'critical' : large ? 'warning' : 'info';
+  const severity = txSeverity({ ownerExit, ownerBuy, whale });
   const push = (ownerHit && a.owner.push) || (walletHit && a.wallets.push) || (largeHit && a.largeTx.push);
   let address: string | null;
   let receives: boolean;
@@ -212,6 +224,27 @@ export function matchTx(g: TxGroup, ctx: RuleContext): TxMatch | null {
 // ---------------------------------------------------------------------------
 // Snapshot rules
 // ---------------------------------------------------------------------------
+
+/**
+ * Severity of the market rules: liquidity drops are critical; price moves, price
+ * levels and emission-gate crossings are warnings.
+ */
+export const MARKET_SEVERITY = {
+  priceMove: 'warning',
+  priceLevel: 'warning',
+  emissionGate: 'warning',
+  liquidity: 'critical',
+} as const satisfies Record<string, AlertSeverity>;
+
+/** Network rule: a removed (deregistered) subnet is critical, an owner change a warning, a registration info. */
+export function subnetChangeSeverity(c: Pick<SubnetChange, 'type'>): AlertSeverity {
+  return c.type === 'removed' ? 'critical' : c.type === 'owner' ? 'warning' : 'info';
+}
+
+/** Network rule: a scheduled dissolution is critical, a queued registration info. */
+export function noticeSeverity(n: Pick<ChainNotice, 'kind'>): AlertSeverity {
+  return n.kind === 'dissolve_scheduled' || n.kind === 'network_removed' ? 'critical' : n.kind === 'owner_changed' ? 'warning' : 'info';
+}
 
 export interface PriceMoveHit {
   netuid: number;

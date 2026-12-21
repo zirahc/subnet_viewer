@@ -13,6 +13,7 @@ import { fmtNum, fmtPrice } from '../../lib/format';
 import { useMoney, useSubnet, useTxContext, useWatchlist } from '../../lib/hooks';
 import { updateConfig, useLivePrice, useStore } from '../../lib/store';
 import { IconCheck, IconChevronDown, IconChevronUp, IconGrip, IconStar, IconTrash } from '../icons';
+import { decimalText } from '../ops/rules';
 import { SubnetChip } from '../SubnetChip';
 import { Card, cx, Delta, EmptyState, IconButton, Input, Spinner } from '../ui';
 import { StateBadge } from './bits';
@@ -348,7 +349,7 @@ function NoteField({ netuid, value, label }: { netuid: number; value: string; la
 /** Per-subnet large-trade threshold (TAO); empty = the global alert setting. */
 function ThresholdField({ netuid, value, label }: { netuid: number; value: number | null; label: string }) {
   const ctx = useTxContext();
-  const text = value === null ? '' : String(value);
+  const text = value === null ? '' : decimalText(value);
   const [draft, setDraft] = useState(text);
   const [saved, setSaved] = useState(text);
   const [error, setError] = useState<string | null>(null);

@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { TxRecord } from '../shared/types.js';
-import { CANDLE_MS, Db, META, SCHEMA_VERSION, isPoolTrade, parseTxId, type CandleRow } from './db.js';
+import { CANDLE_MS, Db, META, SCHEMA_VERSION, isPoolTrade, parseTxId, txQuerySql, type CandleRow } from './db.js';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-db-test-'));
 let seq = 0;
@@ -250,6 +251,9 @@ describe('Db', () => {
       expect(ids({ minTao: 20 })).toEqual(['1000-3-0', '1000-2-0']);
       expect(ids({ ownerOnly: true })).toEqual(['1000-2-0']);
       expect(ids({ netuid: 64, side: 'buy', minTao: 6 })).toEqual(['1001-1-1']);
+      db.insertTxs([tx(1002, 1, 0, { tao: 2, poolPct: 0.02 }), tx(1002, 2, 0, { tao: 2, poolPct: null })]);
+      expect(ids({ minPoolPct: 0.01 })).toEqual(['1002-1-0']);
+      expect(ids({ minTao: 20, minPoolPct: 0.01 })).toEqual(['1002-1-0', '1000-3-0', '1000-2-0']);
       expect(ids({ netuid: 64, before: '1001-1-1', limit: 1 })).toEqual(['1000-2-0']);
     });
 
@@ -328,9 +332,11 @@ describe('Db', () => {
     it('reports coverage and prunes by timestamp', () => {
       expect(db.txCoverage()).toEqual({ oldestBlock: null, oldestTs: null, count: 0 });
       expect(db.maxTxBlock()).toBeNull();
+      expect(db.newestTxTs()).toBeNull();
       db.insertTxs([tx(1000, 1, 0), tx(1001, 1, 0), tx(1002, 1, 0), tx(1002, 2, 0)]);
       expect(db.txCoverage()).toEqual({ oldestBlock: 1000, oldestTs: T0, count: 4 });
       expect(db.maxTxBlock()).toBe(1002);
+      expect(db.newestTxTs()).toBe(T0 + 2 * 12_000);
       expect(db.pruneTxs(T0 + 2 * 12_000)).toBe(2);
       expect(db.txCoverage()).toEqual({ oldestBlock: 1002, oldestTs: T0 + 2 * 12_000, count: 2 });
     });
@@ -424,6 +430,55 @@ describe('Db', () => {
       expect(db.candleRange(64, B + CANDLE_MS, B + CANDLE_MS)[0]).toMatchObject({ buyTao: 4, buys: 1 });
       expect(db.candleRange(3, B, B + 3 * CANDLE_MS)).toEqual([]);
     });
+
+    it('counts the trades of one subnet per bucket of any length, candle rows or not', () => {
+      const H = 3_600_000;
+      const h0 = Math.floor(T0 / H) * H;
+      const at = (ms: number, block: number, over: Partial<TxRecord>): TxRecord => tx(block, 1, 0, { ts: h0 + ms, ...over });
+      db.insertTxs([
+        at(-1, 999, { netuid: 64, tao: 50 }), // before the range
+        at(0, 1000, { netuid: 64, tao: 1 }),
+        at(4 * 60_000, 1001, { netuid: 64, kind: 'sell', side: 'sell', tao: 2 }),
+        at(4 * 60_000, 1001, { id: '1001-2-0', eventIndex: 2, netuid: 3, tao: 7 }),
+        at(4 * 60_000, 1001, { id: '1001-3-0', eventIndex: 3, netuid: 64, kind: 'fee_sell', side: 'sell', tao: 9 }),
+        at(H + 1, 1300, { netuid: 64, tao: 3 }),
+        at(2 * H, 1600, { netuid: 64, tao: 100 }), // at the end of the range: excluded
+      ]);
+      expect(db.tradeCounters(64, h0, h0 + 2 * H, CANDLE_MS)).toEqual([
+        { netuid: 64, t: h0, buyTao: 1, sellTao: 2, buys: 1, sells: 1 },
+        { netuid: 64, t: h0 + H, buyTao: 3, sellTao: 0, buys: 1, sells: 0 },
+      ]);
+      expect(db.tradeCounters(64, h0, h0 + 2 * H, H).map((c) => [c.t, c.buys + c.sells])).toEqual([
+        [h0, 2],
+        [h0 + H, 1],
+      ]);
+      expect(db.tradeCounters(64, h0 + 3 * H, h0 + 4 * H, H)).toEqual([]);
+      expect(db.tradeCounters(5, h0, h0 + 2 * H, H)).toEqual([]);
+      expect(db.tradeCountersByBucket(h0, h0 + 2 * H, H).sort((a, b) => a.t - b.t || a.netuid - b.netuid)).toEqual([
+        { netuid: 3, t: h0, buyTao: 7, sellTao: 0, buys: 1, sells: 0 },
+        { netuid: 64, t: h0, buyTao: 1, sellTao: 2, buys: 1, sells: 1 },
+        { netuid: 64, t: h0 + H, buyTao: 3, sellTao: 0, buys: 1, sells: 0 },
+      ]);
+      expect(() => db.tradeCounters(64, h0, h0 + H, 1.5)).toThrow(RangeError);
+      expect(() => db.tradeCountersByBucket(h0, h0 + H, 0)).toThrow(RangeError);
+    });
+
+    it('reads, finds and deletes candle ranges for compaction', () => {
+      db.upsertCandles([candle(64, B), candle(64, B + CANDLE_MS), candle(3, B + CANDLE_MS), candle(64, B + 3 * CANDLE_MS)]);
+      expect(db.firstCandleAt(0)).toBe(B);
+      expect(db.firstCandleAt(B + 1)).toBe(B + CANDLE_MS);
+      expect(db.firstCandleAt(B + 3 * CANDLE_MS + 1)).toBeNull();
+      expect(db.candlesBetween(B, B + 3 * CANDLE_MS).map((r) => [r.netuid, r.t])).toEqual([
+        [3, B + CANDLE_MS],
+        [64, B],
+        [64, B + CANDLE_MS],
+      ]);
+      expect(db.deleteCandles(64, B, B + 2 * CANDLE_MS)).toBe(2);
+      expect(db.candlesBetween(0, B + 10 * CANDLE_MS).map((r) => [r.netuid, r.t])).toEqual([
+        [3, B + CANDLE_MS],
+        [64, B + 3 * CANDLE_MS],
+      ]);
+    });
   });
 
   describe('settings', () => {
@@ -450,30 +505,229 @@ describe('Db', () => {
       body: 'body',
       txId: `${1000 + i}-1-0`,
     });
+    let u1: number;
+    let u2: number;
+    beforeEach(() => {
+      u1 = db.insertUser({ username: 'alice', usernameKey: 'alice', passHash: 'h', createdAt: T0 });
+      u2 = db.insertUser({ username: 'bob', usernameKey: 'bob', passHash: 'h', createdAt: T0 });
+    });
 
-    it('inserts, lists newest first, pages, marks read and clears', () => {
-      const created = [1, 2, 3, 4].map((i) => db.insertAlert(alert(i)));
+    it('inserts, lists newest first, pages, marks read and clears, per user', () => {
+      const created = [1, 2, 3, 4].map((i) => db.insertAlert(u1, alert(i)));
+      const other = db.insertAlert(u2, alert(9));
       expect(created[0]).toEqual({ ...alert(1), id: created[0].id, read: false });
-      expect(db.unreadCount()).toBe(4);
-      expect(db.listAlerts(2).map((a) => a.title)).toEqual(['alert 4', 'alert 3']);
-      expect(db.listAlerts(10, created[2].id).map((a) => a.title)).toEqual(['alert 2', 'alert 1']);
-      expect(db.listAlerts(0)).toHaveLength(1);
+      expect(db.unreadCount(u1)).toBe(4);
+      expect(db.unreadCount(u2)).toBe(1);
+      expect(db.listAlerts(u1, 2).map((a) => a.title)).toEqual(['alert 4', 'alert 3']);
+      expect(db.listAlerts(u1, 10, created[2].id).map((a) => a.title)).toEqual(['alert 2', 'alert 1']);
+      expect(db.listAlerts(u1, 0)).toHaveLength(1);
+      expect(db.listAlerts(u2, 10).map((a) => a.title)).toEqual(['alert 9']);
 
-      expect(db.markAlertsRead([created[0].id, created[0].id, created[1].id, 999])).toBe(2);
-      expect(db.unreadCount()).toBe(2);
-      expect(db.listAlerts(10).map((a) => a.read)).toEqual([false, false, true, true]);
-      expect(db.markAlertsRead('all')).toBe(2);
-      expect(db.unreadCount()).toBe(0);
+      // another user's ids are ignored
+      expect(db.markAlertsRead(u1, [created[0].id, created[0].id, created[1].id, other.id, 999])).toBe(2);
+      expect(db.unreadCount(u1)).toBe(2);
+      expect(db.unreadCount(u2)).toBe(1);
+      expect(db.listAlerts(u1, 10).map((a) => a.read)).toEqual([false, false, true, true]);
+      expect(db.markAlertsRead(u1, 'all')).toBe(2);
+      expect(db.unreadCount(u1)).toBe(0);
+      expect(db.unreadCount(u2)).toBe(1);
 
-      db.clearAlerts();
-      expect(db.listAlerts(10)).toEqual([]);
-      expect(db.insertAlert({ ...alert(5), block: null, netuid: null, address: null, txId: null })).toMatchObject({
+      db.clearAlerts(u1);
+      expect(db.listAlerts(u1, 10)).toEqual([]);
+      expect(db.listAlerts(u2, 10)).toHaveLength(1);
+      expect(db.insertAlert(u1, { ...alert(5), block: null, netuid: null, address: null, txId: null })).toMatchObject({
         block: null,
         netuid: null,
         address: null,
         txId: null,
       });
     });
+
+    it('lists the transaction alerts stored since a time, per user', () => {
+      db.insertAlert(u1, alert(1));
+      db.insertAlert(u1, alert(2));
+      db.insertAlert(u2, alert(2));
+      db.insertAlert(u1, { ...alert(3), txId: null });
+      expect(db.recentTxAlerts(T0 + 1).sort((a, b) => a.userId - b.userId)).toEqual([
+        { userId: u1, txId: '1002-1-0', kind: 'large_tx' },
+        { userId: u2, txId: '1002-1-0', kind: 'large_tx' },
+      ]);
+      expect(db.recentTxAlerts(T0 + 3)).toEqual([]);
+    });
+
+    it('prunes by age and caps each user', () => {
+      for (let i = 1; i <= 5; i++) db.insertAlert(u1, alert(i));
+      for (let i = 1; i <= 2; i++) db.insertAlert(u2, alert(i));
+      // older than T0 + 2: alert 1 of both users
+      expect(db.pruneAlerts(T0 + 2, 100)).toBe(2);
+      expect(db.listAlerts(u1, 10).map((a) => a.title)).toEqual(['alert 5', 'alert 4', 'alert 3', 'alert 2']);
+      // keep the newest 3 per user
+      expect(db.pruneAlerts(0, 3)).toBe(1);
+      expect(db.listAlerts(u1, 10).map((a) => a.title)).toEqual(['alert 5', 'alert 4', 'alert 3']);
+      expect(db.listAlerts(u2, 10).map((a) => a.title)).toEqual(['alert 2']);
+      expect(db.pruneAlerts(0, 3)).toBe(0);
+    });
+  });
+
+  describe('users and sessions', () => {
+    const session = (tokenHash: string, userId: number, createdAt: number) => ({ tokenHash, userId, createdAt, expiresAt: createdAt + 1_000, lastSeenAt: createdAt });
+
+    it('stores accounts with a case-insensitive unique key', () => {
+      expect(db.countUsers()).toBe(0);
+      const id = db.insertUser({ username: 'Alice', usernameKey: 'alice', passHash: 'scrypt$x', createdAt: T0 });
+      expect(db.getUserById(id)).toEqual({
+        id,
+        username: 'Alice',
+        usernameKey: 'alice',
+        passHash: 'scrypt$x',
+        createdAt: T0,
+        lastLoginAt: null,
+        telegramChatId: null,
+        discordWebhook: null,
+      });
+      expect(db.getUserByKey('alice')?.id).toBe(id);
+      expect(db.getUserByKey('Alice')).toBeNull();
+      expect(() => db.insertUser({ username: 'ALICE', usernameKey: 'alice', passHash: 'h', createdAt: T0 })).toThrow(/UNIQUE/);
+      db.setUserPassHash(id, 'scrypt$y');
+      db.setUserLastLogin(id, T0 + 5);
+      db.setUserTelegramChat(id, '-100123');
+      db.setUserDiscordWebhook(id, 'https://discord.com/api/webhooks/1/x');
+      expect(db.getUserById(id)).toMatchObject({ passHash: 'scrypt$y', lastLoginAt: T0 + 5, telegramChatId: '-100123', discordWebhook: 'https://discord.com/api/webhooks/1/x' });
+      expect(db.countUsers()).toBe(1);
+    });
+
+    it('never reuses the id of a deleted account', () => {
+      const a = db.insertUser({ username: 'a', usernameKey: 'a', passHash: 'h', createdAt: T0 });
+      db.deleteUser(a);
+      const b = db.insertUser({ username: 'a', usernameKey: 'a', passHash: 'h', createdAt: T0 });
+      expect(b).toBeGreaterThan(a);
+    });
+
+    it('stores, renews, trims and prunes sessions', () => {
+      const u = db.insertUser({ username: 'a', usernameKey: 'a', passHash: 'h', createdAt: T0 });
+      const v = db.insertUser({ username: 'b', usernameKey: 'b', passHash: 'h', createdAt: T0 });
+      db.insertSession(session('s1', u, T0));
+      db.insertSession(session('s2', u, T0 + 1));
+      db.insertSession(session('s3', u, T0 + 2));
+      db.insertSession(session('v1', v, T0));
+      expect(db.getSession('s1')).toEqual(session('s1', u, T0));
+      db.touchSession('s1', T0 + 9_999, T0 + 50);
+      expect(db.getSession('s1')).toMatchObject({ expiresAt: T0 + 9_999, lastSeenAt: T0 + 50 });
+      // a session for an unknown user violates the foreign key
+      expect(() => db.insertSession(session('x', 999, T0))).toThrow(/FOREIGN KEY/);
+
+      expect(db.trimSessions(u, 2)).toEqual(['s1']);
+      expect(db.getSession('s1')).toBeNull();
+      expect(db.deleteOtherSessions(u, 's3')).toEqual(['s2']);
+      expect(db.deleteSession('s3')).toBe(true);
+      expect(db.deleteSession('s3')).toBe(false);
+      // v1 expires at T0 + 1000
+      expect(db.pruneSessions(T0 + 999)).toEqual([]);
+      expect(db.pruneSessions(T0 + 1_000)).toEqual(['v1']);
+    });
+
+    it('deletes an account with its alerts, sessions and config', () => {
+      const u = db.insertUser({ username: 'a', usernameKey: 'a', passHash: 'h', createdAt: T0 });
+      const v = db.insertUser({ username: 'b', usernameKey: 'b', passHash: 'h', createdAt: T0 });
+      db.insertSession(session('s1', u, T0));
+      db.insertSession(session('v1', v, T0));
+      db.setUserConfig(u, { version: 1 }, T0);
+      db.setUserConfig(v, { version: 1 }, T0);
+      db.insertAlert(u, { ts: T0, block: null, kind: 'system', severity: 'info', netuid: null, address: null, title: 't', body: 'b', txId: null });
+      expect(db.deleteUser(u)).toEqual(['s1']);
+      expect(db.getUserById(u)).toBeNull();
+      expect(db.getSession('s1')).toBeNull();
+      expect(db.listAlerts(u, 10)).toEqual([]);
+      expect(db.listUserConfigs().map((c) => c.userId)).toEqual([v]);
+      expect(db.getSession('v1')).not.toBeNull();
+    });
+
+    it('stores user configs as JSON', () => {
+      const u = db.insertUser({ username: 'a', usernameKey: 'a', passHash: 'h', createdAt: T0 });
+      db.setUserConfig(u, { version: 1, watchlist: [] }, T0);
+      db.setUserConfig(u, { version: 1, watchlist: [{ netuid: 3 }] }, T0 + 1);
+      expect(db.listUserConfigs()).toEqual([{ userId: u, config: { version: 1, watchlist: [{ netuid: 3 }] }, updatedAt: T0 + 1 }]);
+      expect(() => db.setUserConfig(u, undefined, T0)).toThrow(TypeError);
+      db.deleteUserConfig(u);
+      expect(db.listUserConfigs()).toEqual([]);
+    });
+  });
+});
+
+describe('schema v2 migration', () => {
+  it('adds accounts to a v1 database and deletes the alerts nobody owns', () => {
+    const file = freshFile();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    // a database as the single-user version left it
+    const v1 = new DatabaseSync(file);
+    v1.exec(`
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO meta VALUES ('schema_version', '1');
+      CREATE TABLE txs (id TEXT PRIMARY KEY, block INTEGER NOT NULL, ts INTEGER NOT NULL, ext_index INTEGER, ext_hash TEXT,
+        event_index INTEGER NOT NULL, leg INTEGER NOT NULL, kind TEXT NOT NULL, side TEXT NOT NULL, netuid INTEGER, origin_netuid INTEGER,
+        dest_netuid INTEGER, coldkey TEXT, dest_coldkey TEXT, hotkey TEXT, dest_hotkey TEXT, tao REAL NOT NULL, alpha REAL, fee REAL,
+        fee_unit TEXT, price REAL, pool_pct REAL, call TEXT, signer TEXT, shielded INTEGER NOT NULL, success INTEGER NOT NULL, via TEXT,
+        order_type TEXT, is_owner INTEGER NOT NULL);
+      CREATE INDEX txs_netuid_block ON txs (netuid, block DESC, event_index DESC);
+      CREATE INDEX txs_coldkey_block ON txs (coldkey, block DESC);
+      CREATE INDEX txs_dest_coldkey_block ON txs (dest_coldkey, block DESC);
+      CREATE INDEX txs_ts ON txs (ts);
+      CREATE INDEX txs_block ON txs (block);
+      CREATE TABLE candles (netuid INTEGER, t INTEGER, o REAL, h REAL, l REAL, c REAL, tao_in REAL, alpha_in REAL, alpha_out REAL,
+        cum_vol REAL, cum_flow REAL, mcap REAL, buy_tao REAL DEFAULT 0, sell_tao REAL DEFAULT 0, buys INTEGER DEFAULT 0,
+        sells INTEGER DEFAULT 0, PRIMARY KEY (netuid, t)) WITHOUT ROWID;
+      CREATE INDEX candles_t ON candles (t);
+      CREATE TABLE alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, block INTEGER, kind TEXT NOT NULL,
+        severity TEXT NOT NULL, netuid INTEGER, address TEXT, title TEXT NOT NULL, body TEXT NOT NULL, tx_id TEXT, read INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO alerts (ts, kind, severity, title, body) VALUES (1, 'large_tx', 'info', 'old', 'old');
+      INSERT INTO settings VALUES ('config', '{"version":1}');
+    `);
+    v1.close();
+
+    const db = new Db(file);
+    try {
+      expect(db.getMeta(META.schemaVersion)).toBe(String(SCHEMA_VERSION));
+      expect(SCHEMA_VERSION).toBe(3);
+      // the legacy config stays (unused); the legacy alert is gone
+      expect(db.getSetting('config')).toEqual({ version: 1 });
+      const u = db.insertUser({ username: 'a', usernameKey: 'a', passHash: 'h', createdAt: T0 });
+      expect(db.listAlerts(u, 10)).toEqual([]);
+      const a = db.insertAlert(u, { ts: T0, block: null, kind: 'system', severity: 'info', netuid: null, address: null, title: 'new', body: 'b', txId: null });
+      expect(a.id).toBeGreaterThan(1);
+      expect(db.listAlerts(u, 10).map((x) => x.title)).toEqual(['new']);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('schema v3: owner index', () => {
+  it('serves the ownerOnly feed queries from the partial owner index', () => {
+    const file = freshFile();
+    const db = new Db(file);
+    const raw = new DatabaseSync(file);
+    try {
+      db.insertTxs([tx(1000, 1, 0, { isOwner: true }), tx(1001, 1, 0), tx(1002, 1, 0, { isOwner: true, side: 'sell', kind: 'sell' })]);
+      expect(raw.prepare("SELECT sql FROM sqlite_master WHERE name = 'txs_owner_block'").get()?.sql).toMatch(/WHERE is_owner = 1/);
+      const plan = (q: Parameters<typeof txQuerySql>[0]): string => {
+        const { sql, params } = txQuerySql(q);
+        return raw
+          .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+          .all(...params)
+          .map((r) => String(r.detail))
+          .join(' | ');
+      };
+      // the dashboard's owner activity and the feed's owner scope (filters, next pages)
+      expect(plan({ ownerOnly: true, limit: 500 })).toMatch(/USING INDEX txs_owner_block/);
+      expect(plan({ ownerOnly: true, kinds: ['sell', 'transfer'], side: 'sell', minTao: 1, limit: 100 })).toMatch(/USING INDEX txs_owner_block/);
+      expect(plan({ ownerOnly: true, before: '1002-1-0', limit: 100 })).toMatch(/USING INDEX txs_owner_block/);
+      expect(plan({ ownerOnly: true, limit: 500 })).not.toMatch(/TEMP B-TREE/);
+      expect(db.queryTxs({ ownerOnly: true }).txs.map((t) => t.id)).toEqual(['1002-1-0', '1000-1-0']);
+    } finally {
+      raw.close();
+      db.close();
+    }
   });
 });
 

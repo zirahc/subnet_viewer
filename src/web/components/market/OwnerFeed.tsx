@@ -4,7 +4,9 @@
  * Indexed history from the shared owner store, live rows from the global ring.
  */
 import { useMemo } from 'react';
+import { Link } from 'wouter';
 import { useGlobalTxs, useLocalStorage, useWatchlist } from '../../lib/hooks';
+import { routes } from '../../lib/links';
 import { mergeTxPage } from '../../lib/store';
 import { IconCrown } from '../icons';
 import { TxList } from '../TxList';
@@ -52,6 +54,13 @@ export function OwnerFeed() {
       subtitle="Transactions by subnet owner coldkeys"
       actions={<Segmented size="sm" ariaLabel="Subnets" value={scope} onChange={setScope} options={SCOPE_OPTIONS} />}
       flush
+      footer={
+        <div className={css.railFoot}>
+          <Link href={`${routes.feed}?scope=owners`} className={css.railFootLink}>
+            All owner activity in the feed
+          </Link>
+        </div>
+      }
     >
       <TxList
         txs={rows}

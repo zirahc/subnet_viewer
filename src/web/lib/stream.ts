@@ -7,8 +7,17 @@
  * after a stream error, a failed bootstrap, or a silent stream (watchdog), and
  * immediately when the browser comes back online or the tab becomes visible
  * during a backoff. Every reconnect re-bootstraps and resyncs the tx rings.
+ *
+ * Bandwidth: a hidden tab keeps the stream but does not reload the subnet
+ * summaries after each snapshot; it reloads them once when shown again.
+ *
+ * Sign-in state: the server reads the session cookie when the stream opens
+ * ('alert' and 'config' go only to the owner's connections), so a change of
+ * user reconnects: in this tab through reconnectNow(), in other tabs through
+ * a 'storage' event on AUTH_EPOCH_KEY, and after a request found the session
+ * gone (401).
  */
-import type { StreamMessage, StreamMessageType } from '../../shared/types';
+import type { AlertRecord, StreamMessage, StreamMessageType } from '../../shared/types';
 import { api, errorMessage, STREAM_URL } from './api';
 import { notifyAlert } from './notify';
 import * as store from './store';
@@ -23,6 +32,10 @@ const MAX_BACKOFF_MS = 30_000;
  * missed broadcasts mean a stalled stream, e.g. a proxy that kept the socket open.
  */
 const WATCHDOG_MS = 30_000;
+/** Alerts older than this are history (found while catching up): listed, but never toasted, beeped or notified. */
+export const LIVE_ALERT_MAX_AGE_MS = 10 * 60_000;
+/** localStorage key written on every sign-in, sign-up, sign-out, password change and account deletion. */
+export const AUTH_EPOCH_KEY = 'sv.authEpoch';
 
 let started = false;
 let source: EventSource | null = null;
@@ -40,7 +53,9 @@ export function startLive(): void {
   started = true;
   window.addEventListener('online', onOnline);
   window.addEventListener('offline', onOffline);
+  window.addEventListener('storage', onStorage);
   document.addEventListener('visibilitychange', onVisibility);
+  store.setSessionLostHandler(onSessionLost);
   connect();
 }
 
@@ -50,9 +65,29 @@ export function stopLive(): void {
   generation++;
   window.removeEventListener('online', onOnline);
   window.removeEventListener('offline', onOffline);
+  window.removeEventListener('storage', onStorage);
   document.removeEventListener('visibilitychange', onVisibility);
+  store.setSessionLostHandler(null);
   closeSource();
   clearTimers();
+}
+
+/** Tells the other tabs of this browser that the signed-in user changed (they reconnect on the 'storage' event). */
+export function announceAuthChange(): void {
+  try {
+    localStorage.setItem(AUTH_EPOCH_KEY, String(Date.now()));
+  } catch {
+    // Storage disabled: other tabs catch up at their next reconnect.
+  }
+}
+
+/**
+ * Whether an alert message deserves a toast, beep or desktop notification:
+ * the server marks catch-up alerts live=false, and anything over 10 minutes
+ * old (in server time) is history too.
+ */
+export function isLiveAlert(msg: { alert: Pick<AlertRecord, 'ts'>; live: boolean }, serverNow: number): boolean {
+  return msg.live === true && serverNow - msg.alert.ts < LIVE_ALERT_MAX_AGE_MS;
 }
 
 /** Skips the backoff wait (for a "Retry now" button). */
@@ -186,7 +221,7 @@ function dispatch(msg: StreamMessage): void {
       break;
     case 'alert':
       store.applyAlert(msg.alert);
-      notifyAlert(msg.alert);
+      if (isLiveAlert(msg, Date.now() + store.getState().serverOffsetMs)) notifyAlert(msg.alert, store.getState().finalizedBlock);
       break;
     case 'config':
       store.applyRemoteConfig(msg.config);
@@ -211,6 +246,25 @@ function onOnline(): void {
   if (store.getState().conn !== 'live') reconnectNow();
 }
 
+/** Another tab signed in or out, or edited the guest config (storage events only reach the other tabs). */
+function onStorage(e: StorageEvent): void {
+  if (e.storageArea !== null && e.storageArea !== window.localStorage) return;
+  if (e.key === AUTH_EPOCH_KEY) {
+    reconnectNow();
+  } else if (e.key === store.GUEST_CONFIG_KEY) {
+    store.applyGuestConfigStorage(e.newValue);
+  } else if (e.key === null) {
+    // localStorage.clear() in another tab.
+    store.applyGuestConfigStorage(null);
+  }
+}
+
+/** A signed-in request answered 401: re-bootstrap here (it switches to guest mode) and tell the other tabs. */
+function onSessionLost(): void {
+  announceAuthChange();
+  reconnectNow();
+}
+
 function onOffline(): void {
   generation++;
   closeSource();
@@ -221,5 +275,11 @@ function onOffline(): void {
 function onVisibility(): void {
   if (document.visibilityState !== 'visible') return;
   const silent = Date.now() - lastMessageAt > WATCHDOG_MS;
-  if (retryTimer !== null || (store.getState().conn === 'live' && silent)) reconnectNow();
+  if (retryTimer !== null || (store.getState().conn === 'live' && silent)) {
+    // The reconnect re-bootstraps, which brings fresh summaries.
+    reconnectNow();
+    return;
+  }
+  // Hidden tabs skip the summary refresh after a snapshot: catch up once now.
+  store.applyTabVisible();
 }

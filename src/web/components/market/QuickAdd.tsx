@@ -75,7 +75,7 @@ function QuickChip({ netuid, value, group, onAdded }: { netuid: number; value: n
     <button
       type="button"
       className={css.quickChip}
-      aria-label={`Add SN${netuid}${name ? ` ${name}` : ''} to the watchlist, ${group.describe(value)}`}
+      aria-label={`SN${netuid}${name ? ` ${name}` : ''}: add to the watchlist, ${group.describe(value)}`}
       onClick={(e) => {
         // The chip disappears once the subnet is watched: keep focus in the group.
         const next = e.currentTarget.nextElementSibling ?? e.currentTarget.previousElementSibling;

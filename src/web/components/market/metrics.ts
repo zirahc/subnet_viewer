@@ -4,8 +4,9 @@
  * watchlist aggregates and owner-action phrasing. No React, no DOM.
  */
 import type { ImpactTable, SubnetSummary, TxKind, TxRecord, WatchItem, WindowStats } from '../../../shared/types';
-import { ROOT_NETUID } from '../../../shared/types';
+import { BLOCK_TIME_MS, ROOT_NETUID } from '../../../shared/types';
 import { fmtAlpha, fmtTao, isFiniteNum } from '../../lib/format';
+import { isWhaleTrade, WHALE_POOL_PCT } from '../../lib/whale';
 
 // ---------------------------------------------------------------------------
 // Prices
@@ -73,6 +74,38 @@ export function liveView(s: SubnetSummary, live: number | null | undefined): Liv
 }
 
 // ---------------------------------------------------------------------------
+// Index coverage of a window
+// ---------------------------------------------------------------------------
+
+/** A chain position with its time: the latest snapshot (NetworkInfo) or the head. */
+export interface BlockRef {
+  block: number;
+  ts: number;
+}
+
+/** Registration time of a subnet from its block (12 s blocks), as the server estimates it. */
+export function bornAtOf(registeredAt: number, ref: BlockRef): number {
+  return ref.ts - (ref.block - registeredAt) * BLOCK_TIME_MS;
+}
+
+/** An indexedFrom this close to the registration time means "since registration". */
+const BORN_SLACK_MS = 10 * 60_000;
+
+/**
+ * Start of the index coverage when a window's index figures (buys, sells,
+ * trade counts, largest trade) miss part of the window; null when they cover
+ * all of it. For a subnet younger than the window the server reports its
+ * registration time, which is complete (nothing traded before): not partial.
+ * Without a reference block the window counts as partial.
+ */
+export function partialSince(w: Pick<WindowStats, 'indexedFrom'>, registeredAt: number, ref: BlockRef | null): number | null {
+  const from = w.indexedFrom;
+  if (from === null) return null;
+  if (ref === null) return from;
+  return Math.abs(from - bornAtOf(registeredAt, ref)) <= BORN_SLACK_MS ? null : from;
+}
+
+// ---------------------------------------------------------------------------
 // Buy / sell pressure
 // ---------------------------------------------------------------------------
 
@@ -89,8 +122,12 @@ export interface Pressure {
   partialSince: number | null;
 }
 
-/** Buy vs sell TAO of a window from the transaction index; null when the index has nothing for it. */
-export function pressureOf(w: WindowStats): Pressure | null {
+/**
+ * Buy vs sell TAO of a window from the transaction index; null when the index
+ * has nothing for it. `partial` is the window's partialSince (default: its
+ * raw indexedFrom).
+ */
+export function pressureOf(w: WindowStats, partial: number | null = w.indexedFrom): Pressure | null {
   if (!isFiniteNum(w.buyTao) || !isFiniteNum(w.sellTao)) return null;
   const buy = Math.max(0, w.buyTao);
   const sell = Math.max(0, w.sellTao);
@@ -102,7 +139,7 @@ export function pressureOf(w: WindowStats): Pressure | null {
     sells: isFiniteNum(w.sells) ? w.sells : null,
     buyShare: total > 0 ? buy / total : null,
     net: buy - sell,
-    partialSince: w.indexedFrom,
+    partialSince: partial,
   };
 }
 
@@ -155,14 +192,11 @@ export function quickBuyQuote(pool: QuotePool, tao: number): BuyQuote | null {
 // Transactions
 // ---------------------------------------------------------------------------
 
-/** Pool share from which a trade counts as large on the whale tape regardless of size (1%). */
-export const TAPE_POOL_PCT = 0.01;
-
-/** Whale-tape trade: a successful alpha-pool buy or sell of at least `whaleTao` or 1% of the pool. */
-export function isTapeTrade(tx: TxRecord, whaleTao: number, minPoolPct = TAPE_POOL_PCT): boolean {
-  if (tx.side === 'neutral' || !tx.success || tx.netuid === null || tx.netuid === ROOT_NETUID) return false;
-  return tx.tao >= whaleTao || (tx.poolPct !== null && tx.poolPct >= minPoolPct);
-}
+export { isWhaleTrade, WHALE_POOL_PCT } from '../../lib/whale';
+/** Pool share from which a trade is on the whale tape regardless of size (the whale rule's 1%). */
+export const TAPE_POOL_PCT = WHALE_POOL_PCT;
+/** Whale-tape trade: the same rule as the WHALE badge (lib/whale). */
+export const isTapeTrade = isWhaleTrade;
 
 const KIND_VERB: Partial<Record<TxKind, string>> = {
   fee_sell: 'sold fee',
@@ -221,6 +255,8 @@ export interface WatchTotals {
   /** Σ indexed 24h buys / sells. */
   buyTao24h: number | null;
   sellTao24h: number | null;
+  /** Latest index coverage start among the watched 24h windows that are only partly indexed; null = all complete. */
+  partialSince24h: number | null;
   emissionShare: number;
   taoPerDay: number;
   /** Hourly Σ price × supply over the last 24h, oldest first (for a sparkline). */
@@ -235,7 +271,9 @@ export function watchlistTotals(
   subnets: ReadonlyMap<number, SubnetSummary>,
   watch: readonly WatchItem[],
   live: ReadonlyMap<number, number> | null,
+  ref: BlockRef | null = null,
 ): WatchTotals {
+  let partial: number | null = null;
   let count = 0;
   let cap: number | null = null;
   let capThen = 0;
@@ -254,6 +292,10 @@ export function watchlistTotals(
     flow = addMaybe(flow, s.windows['24h'].netFlowTao);
     buys = addMaybe(buys, s.windows['24h'].buyTao);
     sells = addMaybe(sells, s.windows['24h'].sellTao);
+    if (isFiniteNum(s.windows['24h'].buyTao)) {
+      const since = partialSince(s.windows['24h'], s.registeredAt, ref);
+      if (since !== null) partial = partial === null ? since : Math.max(partial, since);
+    }
     share += s.emissionShare;
     perDay += s.taoEmissionPerDay;
     if (s.netuid === ROOT_NETUID || s.marketCap === null || !(s.price > 0)) continue;
@@ -279,6 +321,7 @@ export function watchlistTotals(
     netFlow24h: flow,
     buyTao24h: buys,
     sellTao24h: sells,
+    partialSince24h: partial,
     emissionShare: share,
     taoPerDay: perDay,
     spark: capWeightedSeries(sparks),

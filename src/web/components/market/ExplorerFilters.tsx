@@ -19,11 +19,16 @@ export function ExplorerFilters({
   total: number;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
-  useHotkey('/', (e) => {
-    // Keep the "/" itself out of the field.
-    e.preventDefault();
-    inputRef.current?.focus();
-  });
+  // A page hotkey: it runs before the command palette's "/", whatever the mount order.
+  useHotkey(
+    '/',
+    (e) => {
+      // Keep the "/" itself out of the field (and the palette closed).
+      e.preventDefault();
+      inputRef.current?.focus();
+    },
+    { page: true },
+  );
   const set = (patch: Partial<ExplorerFilter>): void => onChange({ ...filter, ...patch });
   return (
     <div className={css.filters}>

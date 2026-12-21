@@ -61,6 +61,8 @@ export default function ExplorerPage() {
   const subnets = useSubnets();
   const watch = useWatchlist();
   const loadedAt = useStore((s) => s.subnetsLoadedAt);
+  // The snapshot's own time (server clock): a stalled server shows as an old update.
+  const updatedAt = useStore((s) => s.subnetsSnapshotAt ?? s.subnetsLoadedAt);
   const watched = useMemo(() => new Set(watch.map((w) => w.netuid)), [watch]);
   const visible = useMemo(() => subnets.filter((s) => passesFilter(s, filter, (n) => watched.has(n))), [subnets, filter, watched]);
   const idBase = useId();
@@ -97,10 +99,10 @@ export default function ExplorerPage() {
         subtitle={
           <>
             Every subnet by price, market cap, flows and emission.
-            {loadedAt !== null && (
+            {updatedAt !== null && (
               <>
                 {' '}
-                Updated <Age ts={loadedAt} suffix />.
+                Updated <Age ts={updatedAt} suffix />.
               </>
             )}
           </>

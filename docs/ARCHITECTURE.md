@@ -143,7 +143,8 @@ txs(id TEXT PRIMARY KEY, block INTEGER NOT NULL, ts INTEGER NOT NULL, ext_index 
     hotkey TEXT, dest_hotkey TEXT, tao REAL NOT NULL, alpha REAL, fee REAL, fee_unit TEXT, price REAL,
     pool_pct REAL, call TEXT, signer TEXT, shielded INTEGER NOT NULL, success INTEGER NOT NULL,
     via TEXT, order_type TEXT, is_owner INTEGER NOT NULL)
-  indexes: (netuid, block DESC, event_index DESC), (coldkey, block DESC), (dest_coldkey, block DESC), (ts), (block)
+  indexes: (netuid, block DESC, event_index DESC), (coldkey, block DESC), (dest_coldkey, block DESC), (ts), (block),
+           txs_owner_block (block DESC, event_index DESC, leg DESC) WHERE is_owner = 1   -- schema v3, owner feeds
 candles(netuid INTEGER, t INTEGER, o REAL, h REAL, l REAL, c REAL, tao_in REAL, alpha_in REAL, alpha_out REAL,
         cum_vol REAL, cum_flow REAL, mcap REAL, buy_tao REAL DEFAULT 0, sell_tao REAL DEFAULT 0,
         buys INTEGER DEFAULT 0, sells INTEGER DEFAULT 0, PRIMARY KEY (netuid, t)) WITHOUT ROWID
@@ -157,16 +158,18 @@ settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)      -- 'config' → AppConf
 | Group | Methods |
 |---|---|
 | Meta | `getMeta`, `setMeta` |
-| Transactions | `insertTxs(rows)` (one transaction, `INSERT OR REPLACE`); `queryTxs(q: TxQuery): TxPage` (keyset pagination by block, event_index, leg); `txStatsSince(sinceTs)` → per netuid `{ buyTao, sellTao, buys, sells, largestTradeTao, lastTradeAt }`, excluding netuid 0, neutral rows and `fee_sell`; `addressStats(address, sinceTs)`; `ownerStats(netuid, owner, sinceTs)`; `txCoverage()` → `{ oldestBlock, oldestTs, count }`; `pruneTxs(beforeTs)` |
-| Candles | `upsertCandles(rows)`; `candlesAtOrBefore(ts)` → latest row per netuid with t ≤ ts; `candleRange(netuid, from, to)`; `highLowSince(ts)` → per netuid; `closesSince(ts)` (for sparklines); `candleCoverage()`; `pruneCandles(beforeTs)` |
+| Transactions | `insertTxs(rows)` (one transaction, `INSERT OR REPLACE`); `queryTxs(q: TxQuery): TxPage` (keyset pagination by block, event_index, leg; owner-only pages use the partial index `txs_owner_block`); `txStatsSince(sinceTs)` → per netuid `{ buyTao, sellTao, buys, sells, largestTradeTao, lastTradeAt }`, excluding netuid 0, neutral rows and `fee_sell`; `addressStats(address, sinceTs)`; `ownerStats(netuid, owner, sinceTs)`; `txCoverage()` → `{ oldestBlock, oldestTs, count }`; `newestTxTs()`; `pruneTxs(beforeTs)` |
+| Candles | `upsertCandles(rows)`; `candlesAtOrBefore(ts)` → latest row per netuid with t ≤ ts; `candleRange(netuid, from, to)`; `highLowSince(ts)` → per netuid; `closesSince(ts)` (for sparklines); `candleCoverage()`; `pruneCandles(beforeTs)`; trade counters from the index per bucket of any length: `tradeCountersByBucket(from, to, stepMs)` (all subnets), `tradeCounters(netuid, from, to, stepMs)`; for compaction: `firstCandleAt(ts)`, `candlesBetween(from, to)`, `deleteCandles(netuid, from, to)` |
 | Config | `getSetting(key)`, `setSetting(key, json)` |
-| Alerts | `insertAlert`; `listAlerts(limit, beforeId?)`; `markAlertsRead(ids \| 'all')`; `unreadCount()`; `clearAlerts()` |
+| Alerts | `insertAlert`; `listAlerts(limit, beforeId?)`; `markAlertsRead(ids \| 'all')`; `unreadCount()`; `clearAlerts()`; `recentTxAlerts(sinceTs)` → `{ userId, txId, kind }` (restart dedupe) |
+
+Meta keys include `lastBlock`, `indexFromTs`, `indexGaps` (JSON list of skipped block ranges) and `candlesCompactedTo` (the compaction frontier, an hour boundary).
 
 ### services/market.ts: `class MarketService`
 - `constructor(chain, db, bus, cfg)`; `start()`.
 - **On each `head`:** call `fetchPrices` (skip if the previous call is still running), update the live price map and the in-memory 5-minute candle OHLC, and emit `ticks`.
 - **Every 5 heads or 60 s:** run `takeSnapshot` on the head hash, then rebuild `SubnetSummary[]` and `NetworkInfo` and emit `snapshot`. Write the closing candle fields: reserves, `cum_vol`, `cum_flow` and mcap.
-- **On final `txs`:** add buy/sell TAO and counts into the candle bucket of each tx's timestamp. Persist the touched candles when the bucket rolls over and after every snapshot.
+- **On final `txs`:** refresh the buy/sell TAO and counts of the touched candle buckets from the index. Persist the live candles when the bucket rolls over and after every snapshot. A bucket that is already compacted (older than the frontier) is not overwritten: its hour is reopened, and the next compaction pass merges it again.
 - **Window stats** (1h / 24h / 7d):
   - Compare against `candlesAtOrBefore(now − W)`: priceChange, volumeTao = cumVol diff, netFlowTao = cumFlow diff.
   - Use `highLowSince` for high and low.
@@ -176,7 +179,8 @@ settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)      -- 'config' → AppConf
 - **Lending:** refresh every 300 blocks for all subnets (sequential, about 50 ms each).
 - **History bootstrap.** If the candles do not cover the past `historyBootstrapHours`, it fills them in the background from the archive. It takes `takeLightSnapshot` hourly across the range and every 15 min across the last 24 h (concurrency 3), and writes candles with o=h=l=c=price plus the counters. It reports progress in status, and is idempotent and resumable.
 - **Getters:** `getSummaries()`, `getSummary(netuid)`, `getNetwork()`, `getSnapshot()`, `ownerMap()`, `poolTaoMap()`, `price(netuid)`, `pool(netuid)`.
-- **Charts and quotes:** `getCandles(netuid, tf, from?, to?)` aggregates the 5-minute rows into 1h, 4h and 1d buckets. `compare(netuids, range)` returns series indexed to 100. `quote(netuid, side, amount)` tries the chain and falls back to offline.
+- **Charts and quotes:** `getCandles(netuid, tf, from?, to?)` aggregates the 5-minute rows into 1h, 4h and 1d buckets (a 5m chart shows hourly candles where only compacted rows exist). Buy/sell TAO and counts of each chart bucket are read from the transaction index at request time (one indexed `GROUP BY` for the subnet, from the compaction frontier on) and replace the stored counters when they are more complete, so trades in buckets that had no candle row when they were indexed (backfill, downtime, gap retries) still count. Older buckets use the counters baked in by compaction. `compare(netuids, range)` returns series indexed to 100. `quote(netuid, side, amount)` tries the chain and falls back to offline.
+- **Candle compaction** (`services/compaction.ts`, hourly, first run 2 min after start). 5-minute candles older than 8 days (from the hour boundary) are merged into one row per subnet and hour: `t` of the hour's last row, `o` first, `c` last, `h` max, `l` min, reserves (`tao_in`, `alpha_in`, `alpha_out`), `cum_vol`, `cum_flow` and `mcap` from the last row that has them, buy/sell TAO and counts summed (or the index's counts for that hour, when more complete). Each batch of 2 hours is one transaction, with a yield to the event loop between batches; the frontier is stored in meta `candlesCompactedTo`, so a pass resumes after a restart and a second pass is a no-op. Readers need no change: `candlesAtOrBefore`, `highLowSince`, `closesSince` and the 1h/4h/1d aggregates give the same answers before and after.
 - **`status`.**
 
 ### services/indexer.ts: `class Indexer`
@@ -201,7 +205,7 @@ settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)      -- 'config' → AppConf
 
 ### services/alerts.ts: `class AlertEngine`
 - **Sources.**
-  - `txs`: evaluate fast and final rows and dedupe by tx id, so a fast-feed alert does not fire again when the row becomes final. The dedupe set is bounded.
+  - `txs`: evaluate fast and final rows and dedupe by tx id, so a fast-feed alert does not fire again when the row becomes final. The dedupe set is bounded. On start, the transaction alerts stored in the last 2 hours (or since the newest indexed transaction, if older) are loaded as `(user, tx id, kind)` keys, so the final feed does not alert again on blocks the fast feed alerted on before a restart.
   - `snapshot`: price move, liquidity drop, emission-gate crossing, price levels, and new subnets or owner changes found by diffing against the previous snapshot.
   - `notices`: dissolve scheduled and registration queued.
 - **Rules** follow `AlertSettings`. Scope `watchlist` limits a rule to watched netuids; wallet alerts apply to any netuid.
@@ -210,9 +214,12 @@ settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)      -- 'config' → AppConf
   - liquidity: one per subnet per hour.
   - price_level: fires on crossing and re-arms after the price moves back past the level by 1%; when `once` is set, the rule is disabled.
   - Cooldown state lives in settings, so it survives a restart.
-- **Severity.** Owner sells and liquidity drops are `critical`. Trades of at least `whaleTao` or at least 1% of the pool are `critical`. Other large trades are `warning`. Everything else is `info`.
-- **Output.** Insert into the DB and emit `alert`. When the rule has `push` set, call `notifier.send({ title, body, url: publicUrl + '/subnet/<n>', severity })`.
-- **Message style.** Titles are short, for example "SN64 Chutes: OWNER SOLD 1,234 α (64.5 τ)". The body adds price, impact, coldkey (short form) and a link.
+- **Severity.**
+  - `critical`: owner sells, owner transfers out and other owner exits; liquidity drops; subnet dissolution or deregistration (`dissolve_scheduled`, a removed subnet).
+  - `warning`: whale trades (at least `whaleTao` or at least 1% of the pool); owner buys; price moves; price levels; emission-gate crossings; owner changes; tracked-wallet trades of at least `whaleTao`.
+  - `info`: everything else, including other large trades, other tracked-wallet activity and new registrations.
+- **Output.** Insert into the DB and emit `alert`. When the rule has `push` set, call `notifier.send({ title, body, url: publicUrl + '/subnet/<n>', severity, links })`.
+- **Message style.** Titles are short, for example "SN64 Chutes: OWNER SOLD 1,234 α (64.5 τ)". The stored body adds price, impact (negative values with a real minus sign, −), pool share, coldkey (short form) and block. It holds no URL and nothing that goes stale, such as "unconfirmed". Links are added when a push is composed: the transaction (or block) on Taostats, then "Open in Subnet Viewer"; a push for a block that is not finalized yet adds the line "Unconfirmed: the block is not finalized yet.".
 
 ### http/app.ts: `createApp(deps)` (Express 5)
 
@@ -221,7 +228,9 @@ settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)      -- 'config' → AppConf
 - JSON body limit of 256 kb.
 - Static SPA from `cfg.webDir`, with an `index.html` fallback for non-`/api` GET routes. Assets are cached immutable; `index.html` is served with `no-cache`.
 - Security headers: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, and a CSP that allows self, data: images and https: images (subnet logos).
-- Errors are returned as `{ error: string }` with a proper status code.
+- Errors are returned as `{ error: string }` with a proper status code. Logging: an `HttpError` of 500 or more is an answer the code chose (503 not connected, loading or busy: debug; 502 a chain read failed: warn), logged without a stack; any other error is logged at error with its stack.
+- **Caching and compression** (node:zlib, `http/compress.ts`). API responses are `Cache-Control: no-store`, except `/api/subnets`: its JSON is serialized once per market snapshot and compressed once per coding, with a strong ETag (`"<snapshot block>-<SHA-256 prefix>"`, plus `-gz` / `-br` for the compressed variants), `Cache-Control: no-cache` and `Vary: Accept-Encoding`; `If-None-Match` naming it in any coding answers 304. Other JSON bodies of at least 8 KB (bootstrap, transaction pages) and the CSV export are compressed per response (br preferred over gzip at equal q-value) with `Vary: Accept-Encoding`. The SSE stream is never compressed or buffered.
+- **In-flight limits** (`http/inflight.ts`). Chain-backed reads run at most 2 at a time per route family: quotes, subnet details whose chain part is not cached, accounts that are not cached. Up to 16 more wait for at most 2 s; the rest, and those that time out, get 503 `{ error: 'busy, try again in a moment' }` with `Retry-After: 2`.
 
 **Endpoints:**
 
@@ -231,26 +240,91 @@ settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)      -- 'config' → AppConf
 | GET | /api/bootstrap | `BootstrapPayload` |
 | GET | /api/status | `ServerStatus` |
 | GET | /api/network | `NetworkInfo \| null` |
-| GET | /api/subnets | `SubnetSummary[]` (sorted by netuid) |
+| GET | /api/subnets | `SubnetSummary[]` (sorted by netuid; ETag per snapshot, 304 on revalidation) |
 | GET | /api/subnets/:netuid | `SubnetDetail` (validators, owner stake, split: cached 60 s) |
 | GET | /api/subnets/:netuid/candles?tf=5m\|1h\|4h\|1d&from&to | `Candle[]` |
 | GET | /api/subnets/:netuid/quote?side=buy\|sell&amount=N | `Quote` |
 | GET | /api/compare?netuids=1,2,3&range=24h\|7d\|30d | `CompareSeries[]` |
-| GET | /api/txs?netuid&address&kinds&side&minTao&ownerOnly&before&limit | `TxPage` (limit ≤ 500, default 100) |
+| GET | /api/txs?netuid&address&kinds&side&minTao&minPoolPct&ownerOnly&before&limit | `TxPage` (limit ≤ 500, default 100); minPoolPct is a fraction of the pool (0.01 = 1%), and with minTao a row matches either |
 | GET | /api/txs.csv?(same filters) | CSV download (limit ≤ 10,000) |
 | GET | /api/accounts/:address | `AccountDetail` (cached 30 s) |
-| GET | /api/config | `AppConfig` |
-| PUT | /api/config | `AppConfig` (body: full AppConfig; 400 on validation error) |
-| GET | /api/alerts?limit&before | `AlertRecord[]` |
-| POST | /api/alerts/read | body `{ ids: number[] } \| { all: true }`, returns `{ unread }` |
-| DELETE | /api/alerts | `{ ok: true }` |
-| POST | /api/notify/test | body `{ channel: 'telegram' \| 'discord' }`, returns `{ ok, error? }` |
-| GET | /api/stream | SSE of `StreamMessage`: hello on connect; forwards bus `ticks`, `snapshot`, `txs`, `alert`, `config`, `status`; `block` on head/finalized |
+| GET | /api/config | `AppConfig`: the user's own, or the guest default |
+| PUT | /api/config | user: `AppConfig` (body: full AppConfig; 400 on validation error) |
+| GET | /api/alerts?limit&before | user: `AlertRecord[]` (own alerts only) |
+| POST | /api/alerts/read | user: body `{ ids: number[] } \| { all: true }`, returns `{ unread }` |
+| DELETE | /api/alerts | user: `{ ok: true }` (own alerts only) |
+| POST | /api/notify/test | user: body `{ channel: 'telegram' \| 'discord' }`, returns `{ ok, error? }` (own channel) |
+| GET | /api/auth/me | `AccountInfo` |
+| POST | /api/auth/signup | body `SignUpRequest`, returns `AuthResult` + session cookie (201) |
+| POST | /api/auth/signin | body `SignInRequest`, returns `AuthResult` + session cookie |
+| POST | /api/auth/signout | `{ ok: true }`; clears the cookie and ends this session |
+| POST | /api/auth/password | user: body `{ current, next }`, returns `{ ok: true }`; ends the user's other sessions |
+| DELETE | /api/account | user: body `{ password }`; deletes the account, its config, alerts and sessions |
+| GET | /api/account/channels | user: `ChannelSettings` |
+| PUT | /api/account/channels | user: body `ChannelSettingsUpdate`, returns `ChannelSettings` |
+| POST | /api/account/telegram/link | user: `TelegramLink` (409 when the server has no bot or linking is unavailable) |
+| GET | /api/stream | SSE of `StreamMessage`: hello on connect; forwards bus `ticks`, `snapshot`, `txs`, `status` to everyone, and `alert`, `config` only to the owner's connections; `block` on head/finalized |
+
+"user:" routes answer 401 `{ error: 'sign in first' }` to guests. Other status codes of the account routes:
+- 401: wrong username or password on sign-in.
+- 403:
+  - a wrong current password (password change, account deletion), so the web does not mistake it for a lost session;
+  - sign-up closed, or the account cap reached;
+  - a POST, PUT or DELETE from another origin ('cross-origin request refused').
+- 409: the username is taken; Telegram is not set up, or link-based linking is unavailable.
+- 429: rate limited, always with `Retry-After` in whole seconds.
+- 503: the password-hash queue is full (2 hashes run at a time, 32 wait), or Telegram cannot be reached when creating a link. Chain-backed reads (quotes, subnet details, accounts) answer 503 with `Retry-After` when their in-flight limit is reached.
 
 Validate every parameter: netuid is an integer from 0 to 65535, address is valid SS58, amount is finite and positive. Unknown netuid returns 404.
 
+### Accounts
+
+Decided by the owner (do not change): no mandatory site password; guests browse everything and keep their watchlist and settings in their own browser; anyone can sign up with a username and password (no email, no OAuth, no reset email); a signed-in user's config is stored on the server and drives their own alerts, including their own Telegram chat and Discord webhook.
+
+- **Tables (schema v2).**
+  - `users(id, username, username_key UNIQUE, pass_hash, created_at, last_login_at, telegram_chat_id, discord_webhook)`. `username_key` is the lowercased username.
+  - `sessions(token_hash PRIMARY KEY, user_id, created_at, expires_at, last_seen_at)`. Only the SHA-256 of the token is stored.
+  - `user_configs(user_id PRIMARY KEY, config, updated_at)`.
+  - `alerts` gains `user_id`. Alerts from before accounts are deleted by the migration, since no one could see them.
+- **Passwords.** scrypt (N=16384, r=8, p=1, 16-byte salt, 32-byte key), async, stored as `scrypt$N$r$p$salt$hash`. 8 to 128 characters; must not equal the username. Sign-in with an unknown username still runs scrypt, so timing does not reveal which usernames exist.
+- **Usernames.** 3 to 32 of `A-Z a-z 0-9 _ . -`, starting with a letter or digit, unique ignoring case. Reserved: admin, administrator, root, system, guest, api, support, moderator, owner, null, undefined.
+- **Sessions.** The cookie `sv_session` holds 32 random bytes (base64url), with HttpOnly, SameSite=Lax, Path=/, and Secure when the request is https. It lasts 30 days and slides, renewed at most once a day. Each user has at most 20 sessions; the oldest is dropped. A password change ends every other session; sign-out ends this one. Expired sessions are pruned hourly.
+- **CSRF.** SameSite=Lax, plus: a POST, PUT or DELETE under /api whose `Origin` header names another host (or is `null`) gets 403. Requests without an `Origin` header (curl, server-to-server) pass. Outside production a loopback origin is accepted on a loopback host, for the Vite dev proxy.
+- **Proxy.** When `RENDER` (or `TRUST_PROXY=1`) is set, `trust proxy` is 1, so `req.ip` and `req.secure` come from Render's proxy. HSTS (`max-age=31536000`) is sent on https responses.
+- **Rate limits** (in memory, per IP unless noted):
+  - failed sign-ins: 10 per 15 minutes per IP, and 20 per 15 minutes per username. Over the limit: 429 with `Retry-After`. An IP over the limit also gets 429 on sign-up.
+  - sign-ups: 5 accounts created per hour per IP, and 50 per hour in total. A sign-up with a taken username counts as a failed attempt, so usernames cannot be probed faster than passwords.
+  - the optional site password (APP_PASSWORD): 10 wrong attempts per 15 minutes per IP; then every route except /api/health answers 429. A request without credentials does not count.
+  - All limits are in memory and reset on restart.
+  - password checks on the password-change and delete routes count as sign-in failures.
+  - SSE: at most 10 connections per IP and 500 in total; over that, 429.
+- **Limits per account** (`ConfigLimits`): watchlist 64, wallets 50, price levels 50. `MAX_USERS` (default 1000, 0 to 1,000,000) caps accounts; `SIGNUP_OPEN=false` closes sign-up. User ids are never reused, so per-user alert state cannot carry over to a new account.
+- **Retention.** Alerts are kept 90 days and at most 2,000 per user, pruned hourly together with expired sessions.
+- **Upgrade from the single-user version.** Migration v2 deletes the old alerts. The old settings key `config` is no longer read; to keep that setup, export it (Settings → Backup) before upgrading and import it after signing up.
+- **Guests.** `GET /api/config` and the bootstrap return the guest default (built from `DEFAULT_WATCHLIST` and `DEFAULT_WALLETS`). The web keeps a guest's own copy in localStorage. Guests get no alerts.
+- **Per-user alerts.** `AlertEngine` evaluates every account's rules:
+  - Cooldowns and level arming are keyed per user.
+  - Gate sides and the subnet diff are computed once and shared.
+  - Each user has a push budget of 20 per minute.
+  - The `notices` bus event carries the block `ts`, so notices from a backfill are recorded with `live: false` like old trades.
+  - `bus` `alert` carries `{ userId, alert, live }`, and `config` carries `{ userId, config }`.
+- **Notifier.**
+  - Each delivery goes to a destination: a Telegram chat through the shared bot (`TELEGRAM_BOT_TOKEN`), or a Discord webhook.
+  - Pacing is per destination: Telegram 1.1 s per chat, 3.1 s per group chat (id starting with "-"), 40 ms across the whole bot; Discord 0.5 s per webhook.
+  - A 429 waits for its `retry_after`. A 5xx or network error is retried 3 times with backoff. Any other 4xx is dropped and recorded as `lastError` for that user and channel.
+  - Error text never contains the bot token or a webhook URL.
+  - Queues are bounded at 50 per destination and 2,000 in total.
+  - On shutdown, `flush()` waits up to 5 s.
+  - Telegram `@channel` ids are paced like groups. Test messages are not retried on 5xx, and a 429 asking for more than 10 s is reported to the user instead of waited out.
+  - `TELEGRAM_CHAT_ID` and `DISCORD_WEBHOOK_URL` are no longer used; the server logs a note at startup if they are set.
+- **Telegram linking.**
+  - `POST /api/account/telegram/link` makes a 10-minute code and returns `https://t.me/<bot>?start=<code>`.
+  - While any code is pending, the server long-polls `getUpdates`. A `/start <code>` message links that chat to the code's user, and the bot replies with a confirmation.
+  - If Telegram answers 409 (a webhook or another poller owns the bot), linking is reported as unsupported, and users enter a chat id by hand instead.
+  - The bot's username comes from `getMe`.
+
 ### index.ts
-1. Boot in order: `loadConfig`, `Db`, `Bus`, `ChainClient.start()` (in the background), `MarketService`, `Indexer`, `ConfigStore`, `Notifier`, `AlertEngine`, `SseHub`, `createApp`, `listen`.
+1. Boot in order: the console filter, `loadConfig`, `Db`, `Bus`, `ChainClient.start()` (in the background), `MarketService`, `Indexer`, `ConfigStore`, `Notifier`, `AlertEngine`, `SseHub`, `createApp`, `listen`. The console filter (`consoleFilter.ts`) routes the console lines of polkadot.js's RPC-CORE, API-WS and REGISTRY loggers through our logger: every line at debug; messages the application handles (pruned state, archive rate limits) at debug only; any other message at warn at most once per minute, its repeats counted. Other console output is untouched.
 2. Wire bus events to SSE.
 3. Broadcast `status` every 10 s.
 4. On SIGTERM or SIGINT, close the HTTP server, SSE, chain and DB, then exit.

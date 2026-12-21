@@ -188,7 +188,21 @@ export interface SubnetDetail {
   /** Emission split of alpha emission (fractions). */
   emissionSplit: { owner: number; validator: number; miner: number; burn: number; recycle: number } | null;
   /** Owner activity on this subnet in the last 30 days (from the index). */
-  ownerActivity: { sellTao30d: number; buyTao30d: number; transfersOut30d: number; lastActionAt: number | null };
+  ownerActivity: {
+    sellTao30d: number;
+    buyTao30d: number;
+    transfersOut30d: number;
+    lastActionAt: number | null;
+    /**
+     * Start of the period the sums cover (ms): the window start, or later when the index
+     * (its retention, start or a gap) does not reach back that far.
+     */
+    coveredFrom?: number;
+    /** The sums cover the whole 30 days. */
+    complete?: boolean;
+    /** Length of the covered period (ms): now - coveredFrom. */
+    windowMs?: number;
+  };
   fetchedAt: number;
 }
 
@@ -317,6 +331,8 @@ export interface TxQuery {
   kinds?: TxKind[];
   side?: TxSide;
   minTao?: number;
+  /** Share of the pool, as a fraction (0.01 = 1%). Given with minTao, a row matches either. */
+  minPoolPct?: number;
   ownerOnly?: boolean;
   /** Return rows strictly older than this id's (block, eventIndex, leg). */
   before?: string;
@@ -392,10 +408,37 @@ export interface StakePosition {
   alpha: number;
   /** alpha * spot price (TAO); root: alpha == TAO. */
   valueTao: number;
-  /** What selling the whole position would return now, after slippage and fee (TAO). */
+  /**
+   * What selling the position's sellable alpha would return now, after slippage and fee
+   * (TAO): its pro-rata share of one sale of everything sellable on the subnet, so the
+   * positions of a subnet add up to its exit (AccountDetail.exits).
+   */
   exitTao: number | null;
   /** Locked alpha (cannot be unstaked), if any. */
   lockedAlpha: number | null;
+  /**
+   * The position's share of the subnet's sellable alpha (its alpha less locked and
+   * collateral alpha, pro rata); exitTao prices this amount.
+   */
+  sellableAlpha?: number | null;
+}
+
+/**
+ * Exit value of everything a wallet holds on one subnet. Selling moves the price, so
+ * a subnet is quoted once for its total sellable alpha; positions get pro-rata shares.
+ */
+export interface SubnetExit {
+  netuid: number;
+  /** Alpha over all positions on the subnet. */
+  alpha: number;
+  lockedAlpha: number;
+  /** Alpha that is neither locked nor sellable (e.g. lending collateral). */
+  collateralAlpha: number;
+  sellableAlpha: number;
+  /** Spot value of `alpha` (TAO). */
+  valueTao: number;
+  /** One sale of `sellableAlpha` after slippage and fee (TAO); null when the pool is unknown. */
+  exitTao: number | null;
 }
 
 export interface AccountIdentity {
@@ -419,8 +462,31 @@ export interface AccountDetail {
   /** Subnets whose owner coldkey is this address. */
   ownerOf: number[];
   /** Index stats for this address over 24h / 7d. */
-  activity: { buyTao24h: number; sellTao24h: number; buyTao7d: number; sellTao7d: number; lastSeen: number | null };
+  activity: {
+    buyTao24h: number;
+    sellTao24h: number;
+    buyTao7d: number;
+    sellTao7d: number;
+    lastSeen: number | null;
+    /** Start of the period the 24h sums cover (ms; later than now - 24h when the index does not reach back that far). */
+    coveredFrom24h?: number;
+    /** Same for the 7d sums. */
+    coveredFrom7d?: number;
+    /** The 24h sums cover the whole 24 hours. */
+    complete24h?: boolean;
+    /** The 7d sums cover the whole 7 days. */
+    complete7d?: boolean;
+  };
   fetchedAt: number;
+  /**
+   * What selling every position would return now (TAO): the sum of `exits`, each subnet
+   * quoted once. Lower than the sum of separately quoted positions on a shared subnet.
+   */
+  exitTao?: number;
+  /** Exit per subnet held (staked subnets only). */
+  exits?: SubnetExit[];
+  /** exitTao uses spot value for subnets whose pool is unknown. */
+  exitApproximate?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -518,6 +584,20 @@ export interface AlertRecord {
 // Status, bootstrap and live stream
 // ---------------------------------------------------------------------------
 
+/** A range of finalized blocks missing from the transaction index. */
+export interface IndexGapInfo {
+  from: number;
+  to: number;
+  /** Time of the last indexed block before the gap (ms); null when unknown. */
+  fromTs: number | null;
+  /** Time of the first indexed block after the gap (ms); null until one is indexed. */
+  toTs: number | null;
+  /** Background retries so far. */
+  attempts: number;
+  /** ms timestamp of the next retry. */
+  retryAt: number;
+}
+
 export interface ServerStatus {
   version: string;
   startedAt: number;
@@ -528,6 +608,10 @@ export interface ServerStatus {
     specVersion: number | null;
     bestBlock: number | null;
     finalizedBlock: number | null;
+    /** The archive connection was closed after 2 minutes unused; the next history read reconnects it. */
+    archiveIdle?: boolean;
+    /** ms timestamp until which archive reads pause after a rate-limit answer; null when not cooling down. */
+    archiveThrottledUntil?: number | null;
   };
   indexer: {
     lastBlock: number | null;
@@ -537,6 +621,13 @@ export interface ServerStatus {
     oldestBlock: number | null;
     oldestTs: number | null;
     txCount: number;
+    /**
+     * Finalized blocks the index is missing (their state could not be read), as ranges,
+     * newest first. They are retried in the background; empty when the index is whole.
+     */
+    gaps?: IndexGapInfo[];
+    /** Blocks currently missing from the index (sum of the gap sizes). */
+    skippedBlocks?: number;
   };
   market: {
     lastSnapshotBlock: number | null;
@@ -546,16 +637,117 @@ export interface ServerStatus {
     /** 0..1 progress of the price-history bootstrap. */
     historyProgress: number;
   };
+  /**
+   * Push channels the server can deliver to. telegram: TELEGRAM_BOT_TOKEN is set
+   * (each user adds their own chat). discord: always true (each user adds their
+   * own webhook).
+   */
   notify: { telegram: boolean; discord: boolean };
+  /** The optional site-wide Basic-auth gate (APP_PASSWORD) is on. */
   auth: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Accounts
+// ---------------------------------------------------------------------------
+
+/**
+ * Accounts are optional. Guests browse everything; their watchlist and settings
+ * live in their browser only (localStorage), and they get no alerts. A signed-in
+ * user's AppConfig is stored on the server, follows them across devices, and
+ * drives their own alerts (in-app, plus their own Telegram chat / Discord webhook).
+ * Sessions are an HttpOnly cookie; the browser never sees the token.
+ */
+export interface PublicUser {
+  id: number;
+  /** As typed at sign-up (3-32 of A-Z a-z 0-9 _ . -); unique ignoring case. */
+  username: string;
+  createdAt: number;
+}
+
+/** Per-account caps on config lists (the server rejects larger lists with 400). */
+export interface ConfigLimits {
+  watchlist: number;
+  wallets: number;
+  priceLevels: number;
+}
+
+export interface AccountInfo {
+  /** The signed-in user; null for a guest. */
+  user: PublicUser | null;
+  /** New accounts can be created (SIGNUP_OPEN and the MAX_USERS cap). */
+  signupOpen: boolean;
+  limits: ConfigLimits;
+  /** Password length bounds for sign-up and password changes. */
+  password: { minLength: number; maxLength: number };
+}
+
+/** Body of POST /api/auth/signup. */
+export interface SignUpRequest {
+  username: string;
+  password: string;
+  /** Optional starting config (e.g. the guest's browser config); validated like PUT /api/config. Omitted: server defaults. */
+  config?: unknown;
+}
+
+/** Body of POST /api/auth/signin. */
+export interface SignInRequest {
+  username: string;
+  password: string;
+}
+
+/** Response of sign-up and sign-in (the session cookie is set on the response). */
+export interface AuthResult {
+  user: PublicUser;
+  config: AppConfig;
+}
+
+/** A signed-in user's own push channels (GET/PUT /api/account/channels). Secrets are never returned in full. */
+export interface ChannelSettings {
+  telegram: {
+    /** The server has a Telegram bot (TELEGRAM_BOT_TOKEN). */
+    available: boolean;
+    /** The bot's @username (without @), for a t.me link; null until known. */
+    botUsername: string | null;
+    /** Linked chat id (a number as text; groups are negative); null when not connected. */
+    chatId: string | null;
+    /** A "Connect Telegram" link is waiting to be opened (POST /api/account/telegram/link). */
+    linkPending: boolean;
+    /** Linking by deep link works (false when another program polls the bot); manual chat-id entry always works. */
+    linkSupported: boolean;
+    /** Last delivery failure for this chat, e.g. "the bot was blocked"; cleared by a success. */
+    lastError: string | null;
+  };
+  discord: {
+    webhookSet: boolean;
+    /** Masked webhook, e.g. "discord.com/api/webhooks/1234…/••••wxyz"; null when not set. */
+    webhookHint: string | null;
+    lastError: string | null;
+  };
+}
+
+/** Body of PUT /api/account/channels: a field that is absent stays; null or "" clears it. */
+export interface ChannelSettingsUpdate {
+  telegramChatId?: string | null;
+  /** Must be https://discord.com/api/webhooks/<id>/<token> (discordapp.com, ptb. and canary. also accepted). */
+  discordWebhookUrl?: string | null;
+}
+
+export interface TelegramLink {
+  /** https://t.me/<bot>?start=<code>: opening it and pressing Start links that chat to this account. */
+  url: string;
+  expiresAt: number;
 }
 
 export interface BootstrapPayload {
   status: ServerStatus;
   network: NetworkInfo | null;
+  /** The signed-in user's config, or the server's guest default (the web keeps a guest's own copy in localStorage). */
   config: AppConfig;
   subnets: SubnetSummary[];
+  /** Always 0 for guests. */
   unreadAlerts: number;
+  account: AccountInfo;
 }
 
 /** Messages on GET /api/stream (SSE). Each is sent as `event: <type>` with the JSON object as data. */
@@ -572,7 +764,13 @@ export type StreamMessage =
    * when final=true arrives for that block, it replaces every earlier row of the block.
    */
   | { type: 'txs'; block: number; final: boolean; txs: TxRecord[] }
-  | { type: 'alert'; alert: AlertRecord }
+  /**
+   * Sent only to the owner's own connections. live=false: recorded while catching
+   * up (startup backfill, trades older than 10 minutes): list it, but do not toast,
+   * beep or show a desktop notification.
+   */
+  | { type: 'alert'; alert: AlertRecord; live: boolean }
+  /** Sent only to the signed-in user's own connections (other tabs and devices). */
   | { type: 'config'; config: AppConfig }
   | { type: 'status'; status: ServerStatus };
 

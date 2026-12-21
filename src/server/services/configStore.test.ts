@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { AppConfig } from '../../shared/types.js';
-import { CONFIG_KEY, ConfigStore, FALLBACK_WATCHLIST, LIMITS, ValidationError, defaultConfig, normalizeConfig } from './configStore.js';
+import type { StoredUserConfig } from '../db.js';
+import { CONFIG_LIMITS, ConfigStore, FALLBACK_WATCHLIST, LIMITS, ValidationError, defaultConfig, normalizeConfig } from './configStore.js';
 
 const ALICE = '5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY';
 const BOB = '5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty';
@@ -221,17 +222,23 @@ describe('normalizeConfig', () => {
   });
 });
 
-class FakeSettings {
-  readonly values = new Map<string, unknown>();
+/** user_configs in memory. */
+class FakeConfigDb {
+  readonly rows = new Map<number, { config: unknown; updatedAt: number }>();
   writes = 0;
 
-  getSetting(key: string): unknown {
-    return this.values.has(key) ? structuredClone(this.values.get(key)) : null;
+  listUserConfigs(): StoredUserConfig[] {
+    return [...this.rows].map(([userId, r]) => ({ userId, config: structuredClone(r.config), updatedAt: r.updatedAt }));
   }
 
-  setSetting(key: string, value: unknown): void {
+  setUserConfig(userId: number, config: unknown, updatedAt: number): void {
     this.writes++;
-    this.values.set(key, structuredClone(value));
+    this.rows.set(userId, { config: structuredClone(config), updatedAt });
+  }
+
+  deleteUserConfig(userId: number): void {
+    this.writes++;
+    this.rows.delete(userId);
   }
 }
 
@@ -246,43 +253,80 @@ describe('ConfigStore', () => {
     vi.useRealTimers();
   });
 
-  it('seeds and persists the defaults on an empty database', () => {
-    const db = new FakeSettings();
-    const store = new ConfigStore(db, fakeBus(), env);
-    expect(store.get().watchlist.map((w) => w.netuid)).toEqual([1, 2]);
-    expect(store.get().wallets).toEqual([{ address: BOB, label: 'seed', notify: true }]);
-    expect(db.getSetting(CONFIG_KEY)).toEqual(store.get());
+  it('publishes the per-account list caps', () => {
+    expect(CONFIG_LIMITS).toEqual({ watchlist: 64, wallets: 50, priceLevels: 50 });
+    expect(Object.isFrozen(CONFIG_LIMITS)).toBe(true);
   });
 
-  it('loads and normalizes a stored config', () => {
-    const db = new FakeSettings();
-    db.values.set(CONFIG_KEY, { version: 1, watchlist: [{ netuid: 9 }], wallets: [], alerts: { whaleTao: 70 }, updatedAt: 555 });
+  it('serves the env-seeded defaults to guests and to users without a stored config', () => {
+    const db = new FakeConfigDb();
     const store = new ConfigStore(db, fakeBus(), env);
-    expect(store.get().watchlist).toEqual([{ netuid: 9, note: '', largeTxTao: null }]);
-    expect(store.get().alerts.whaleTao).toBe(70);
-    expect(store.get().updatedAt).toBe(555);
+    const guest = store.guestDefault();
+    expect(guest.watchlist.map((w) => w.netuid)).toEqual([1, 2]);
+    expect(guest.wallets).toEqual([{ address: BOB, label: 'seed', notify: true }]);
+    expect(Object.isFrozen(guest)).toBe(true);
+    expect(store.get(7)).toBe(guest);
+    expect(store.has(7)).toBe(false);
+    expect(store.size).toBe(0);
+    expect(db.writes).toBe(0);
+  });
+
+  it('loads and normalizes every stored config', () => {
+    const db = new FakeConfigDb();
+    db.rows.set(1, { config: { version: 1, watchlist: [{ netuid: 9 }], wallets: [], alerts: { whaleTao: 70 }, updatedAt: 555 }, updatedAt: 555 });
+    db.rows.set(2, { config: { watchlist: [{ netuid: 4 }] }, updatedAt: 777 });
+    const store = new ConfigStore(db, fakeBus(), env);
+    expect(store.get(1).watchlist).toEqual([{ netuid: 9, note: '', largeTxTao: null }]);
+    expect(store.get(1).alerts.whaleTao).toBe(70);
+    expect(store.get(1).updatedAt).toBe(555);
+    // without its own updatedAt the row's is used
+    expect(store.get(2).updatedAt).toBe(777);
+    expect([...store.entries()].map(([id]) => id)).toEqual([1, 2]);
     expect(db.writes).toBe(0);
   });
 
   it('falls back to the defaults without overwriting an invalid stored config', () => {
-    const db = new FakeSettings();
+    const db = new FakeConfigDb();
     const broken = { watchlist: 'oops' };
-    db.values.set(CONFIG_KEY, broken);
+    db.rows.set(3, { config: broken, updatedAt: 1 });
+    db.rows.set(4, { config: null, updatedAt: 1 });
     const store = new ConfigStore(db, fakeBus(), env);
-    expect(store.get().watchlist.map((w) => w.netuid)).toEqual([1, 2]);
+    expect(store.get(3).watchlist.map((w) => w.netuid)).toEqual([1, 2]);
+    expect(store.get(4).watchlist.map((w) => w.netuid)).toEqual([1, 2]);
+    expect(store.has(3)).toBe(true);
     expect(db.writes).toBe(0);
-    expect(db.getSetting(CONFIG_KEY)).toEqual(broken);
+    expect(db.rows.get(3)?.config).toEqual(broken);
   });
 
-  it('replaces, persists, broadcasts and freezes the config', () => {
-    const db = new FakeSettings();
+  it('creates an account config from the defaults or an imported guest config, without broadcasting', () => {
+    const db = new FakeConfigDb();
     const bus = fakeBus();
     const store = new ConfigStore(db, bus, env);
-    const next = store.replace({ ...store.get(), watchlist: [{ netuid: 64 }] });
+    const plain = store.create(1);
+    expect(plain.watchlist.map((w) => w.netuid)).toEqual([1, 2]);
+    const imported = store.create(2, { watchlist: [{ netuid: 64, note: ' mine ' }] });
+    expect(imported.watchlist).toEqual([{ netuid: 64, note: 'mine', largeTxTao: null }]);
+    expect(store.get(2)).toBe(imported);
+    expect(db.rows.get(2)?.config).toEqual(imported);
+    expect(Object.isFrozen(imported.watchlist[0])).toBe(true);
+    expect(() => store.create(3, { watchlist: [{ netuid: -1 }] })).toThrow(ValidationError);
+    expect(store.has(3)).toBe(false);
+    expect(bus.emit).not.toHaveBeenCalled();
+  });
+
+  it('replaces, persists, broadcasts and freezes one user\'s config only', () => {
+    const db = new FakeConfigDb();
+    const bus = fakeBus();
+    const store = new ConfigStore(db, bus, env);
+    store.create(1);
+    const other = store.create(2);
+    const next = store.replace(1, { ...store.get(1), watchlist: [{ netuid: 64 }] });
     expect(next.watchlist).toEqual([{ netuid: 64, note: '', largeTxTao: null }]);
-    expect(store.get()).toBe(next);
-    expect(db.getSetting(CONFIG_KEY)).toEqual(next);
-    expect(bus.emit).toHaveBeenCalledWith('config', next);
+    expect(store.get(1)).toBe(next);
+    expect(store.get(2)).toBe(other);
+    expect(db.rows.get(1)?.config).toEqual(next);
+    expect(db.rows.get(1)?.updatedAt).toBe(next.updatedAt);
+    expect(bus.emit).toHaveBeenCalledExactlyOnceWith('config', { userId: 1, config: next });
     expect(Object.isFrozen(next)).toBe(true);
     expect(Object.isFrozen(next.alerts.largeTx)).toBe(true);
     expect(Object.isFrozen(next.watchlist[0])).toBe(true);
@@ -291,23 +335,49 @@ describe('ConfigStore', () => {
   it('keeps updatedAt strictly increasing even when the clock does not move', () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000_000);
-    const store = new ConfigStore(new FakeSettings(), fakeBus(), env);
-    const first = store.get().updatedAt;
-    const a = store.replace(store.get());
-    const b = store.replace(store.get());
+    const store = new ConfigStore(new FakeConfigDb(), fakeBus(), env);
+    const first = store.create(5).updatedAt;
+    const a = store.replace(5, store.get(5));
+    const b = store.replace(5, store.get(5));
     expect(a.updatedAt).toBeGreaterThan(first);
     expect(b.updatedAt).toBe(a.updatedAt + 1);
   });
 
   it('leaves everything unchanged when the new config is invalid', () => {
-    const db = new FakeSettings();
+    const db = new FakeConfigDb();
     const bus = fakeBus();
     const store = new ConfigStore(db, bus, env);
-    const before = store.get();
+    const before = store.create(1);
     const writes = db.writes;
-    expect(() => store.replace({ watchlist: [{ netuid: 'x' }] })).toThrow(ValidationError);
-    expect(store.get()).toBe(before);
+    expect(() => store.replace(1, { watchlist: [{ netuid: 'x' }] })).toThrow(ValidationError);
+    expect(() => store.validate({ watchlist: [{ netuid: 'x' }] })).toThrow(ValidationError);
+    expect(store.validate({}).watchlist).toEqual([]);
+    expect(store.get(1)).toBe(before);
     expect(db.writes).toBe(writes);
     expect(bus.emit).not.toHaveBeenCalled();
+  });
+
+  it('forgets a deleted account', () => {
+    const db = new FakeConfigDb();
+    const store = new ConfigStore(db, fakeBus(), env);
+    store.create(1, { watchlist: [{ netuid: 64 }] });
+    store.delete(1);
+    expect(store.has(1)).toBe(false);
+    expect(store.get(1)).toBe(store.guestDefault());
+    expect(db.rows.has(1)).toBe(false);
+  });
+
+  it('round-trips through the real database', async () => {
+    const { Db } = await import('../db.js');
+    const db = new Db(':memory:');
+    try {
+      const id = db.insertUser({ username: 'a', usernameKey: 'a', passHash: 'h', createdAt: 1 });
+      const store = new ConfigStore(db, fakeBus(), env);
+      const saved = store.replace(id, { watchlist: [{ netuid: 33 }], alerts: { priceLevels: [{ id: 'x', netuid: 33, direction: 'below', price: 0.5 }] } });
+      const reloaded = new ConfigStore(db, fakeBus(), env);
+      expect(reloaded.get(id)).toEqual(saved);
+    } finally {
+      db.close();
+    }
   });
 });

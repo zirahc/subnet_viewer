@@ -1,11 +1,26 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ServerStatus } from '../../shared/types.js';
 import type { Bus, BusEvents } from '../bus.js';
-import { isPrunedStateError, type ChainClient } from '../chain/client.js';
+import { isPrunedStateError, isRateLimitError, rateLimitRetryMs, type AtBlock, type ChainClient } from '../chain/client.js';
 import { parseBlock, type ParseContext, type ParsedBlock } from '../chain/parseBlock.js';
 import type { ServerConfig } from '../config.js';
 import { META, type Db, type TxCoverage } from '../db.js';
 import { createLogger, errMsg } from '../log.js';
+import {
+  INDEX_GAPS_META,
+  addSkip,
+  closeGaps,
+  deferGap,
+  fillGapBlock,
+  gapInfo,
+  gapsFromBlocks,
+  missingBlocks,
+  nextGapBlock,
+  parseGaps,
+  pruneGaps,
+  serializeGaps,
+  type IndexGap,
+} from './indexGaps.js';
 
 const log = createLogger('indexer');
 
@@ -21,7 +36,14 @@ const PRUNE_EVERY_MS = 3_600_000;
 const COVERAGE_TTL_MS = 10_000;
 /** Pending finalized blocks above this count as backfilling (a finalized head normally adds 1-2). */
 const BACKFILL_THRESHOLD = 3;
-const SKIPPED_KEPT = 100;
+/** Skipped blocks are retried in the background this often, while the final feed is caught up. */
+const GAP_RETRY_EVERY_MS = 30_000;
+/** At most this many gap blocks per retry pass (the archive budget is shared). */
+const GAP_BLOCKS_PER_PASS = 50;
+/** Gaps listed in the status (newest first). */
+const GAPS_REPORTED = 20;
+/** A catch-up longer than this first learns the runtime versions of the range (see ChainClient.learnVersions). */
+const LEARN_VERSIONS_MIN_BLOCKS = 64;
 const STOP_WAIT_MS = 5_000;
 const SKIP_WARN_EVERY_MS = 60_000;
 /** Consecutive fast-feed failures before they are reported (single misses are normal, see below). */
@@ -29,7 +51,7 @@ const FAST_FAILURES_REPORTED = 10;
 const DAY = 86_400_000;
 
 export type IndexerConfig = Pick<ServerConfig, 'backfillBlocks' | 'txRetentionDays'>;
-type Chain = Pick<ChainClient, 'api' | 'ready' | 'withHistory' | 'archive' | 'status'>;
+type Chain = Pick<ChainClient, 'api' | 'ready' | 'withHistory' | 'archive' | 'status' | 'atBlock' | 'archiveCooldownMs' | 'learnVersions'>;
 
 /** Where parse contexts come from (MarketService). The maps are empty before the first snapshot. */
 export interface ParseContextSource {
@@ -51,7 +73,13 @@ type Fetched = { kind: 'block'; block: ParsedBlock } | { kind: 'skip'; reason: s
  * - Start: resumes after lastBlock, or from finalized - backfillBlocks when that is
  *   missing or older (the skipped range is recorded in meta).
  * - Failures: retried with backoff; after 5 attempts (or at once when the state is
- *   pruned and no archive is reachable) the block is logged, recorded in meta and skipped.
+ *   pruned and no archive is reachable) the block is logged and skipped. Rate-limit
+ *   answers are waited out and never count as attempts.
+ * - Gaps: skipped blocks are kept as ranges in meta (indexGaps) and retried in the
+ *   background (newest first, backing off per gap) while the final feed is caught up
+ *   and the archive is not cooling down. A filled block emits 'txs' and 'notices' like
+ *   a final one. Window statistics treat a window that reaches into a gap as indexed
+ *   only since the gap (see indexGaps.coveredSince).
  */
 export class Indexer {
   readonly #chain: Chain;
@@ -85,6 +113,15 @@ export class Indexer {
   #skipWarnedAt = 0;
   #skipsUnreported = 0;
 
+  /** Skipped ranges (ascending), mirrored in meta indexGaps. */
+  #gaps: IndexGap[] = [];
+  /** Time of the last block the final feed committed (start of the next gap). */
+  #lastTs: number | null = null;
+  #gapPass: Promise<number> | null = null;
+
+  /** api.at with the runtime versions ChainClient knows. */
+  readonly #at: AtBlock = (api, hash, n) => this.#chain.atBlock(hash, n, api);
+
   constructor(chain: Chain, db: Db, bus: Bus, market: ParseContextSource, cfg: IndexerConfig) {
     this.#chain = chain;
     this.#db = db;
@@ -102,7 +139,11 @@ export class Indexer {
     );
     const prune = setInterval(() => this.#prune(), PRUNE_EVERY_MS);
     prune.unref();
-    this.#timers.push(prune);
+    const gaps = setInterval(() => {
+      if (this.#gaps.length > 0) this.#track(this.retryGaps());
+    }, GAP_RETRY_EVERY_MS);
+    gaps.unref();
+    this.#timers.push(prune, gaps);
   }
 
   /** Stops both feeds; nothing is written after this resolves. */
@@ -111,7 +152,7 @@ export class Indexer {
     this.#ac.abort();
     for (const off of this.#unsubs.splice(0)) off();
     for (const t of this.#timers.splice(0)) clearInterval(t);
-    const pending = [...this.#inflight, ...(this.#finalLoop ? [this.#finalLoop] : [])];
+    const pending = [...this.#inflight, ...(this.#finalLoop ? [this.#finalLoop] : []), ...(this.#gapPass ? [this.#gapPass] : [])];
     const timeout = new AbortController();
     await Promise.race([Promise.allSettled(pending), delay(STOP_WAIT_MS, undefined, { signal: timeout.signal }).catch(() => undefined)]);
     timeout.abort();
@@ -130,6 +171,8 @@ export class Indexer {
       oldestBlock: cov.oldestBlock,
       oldestTs: cov.oldestTs,
       txCount: cov.count,
+      gaps: gapInfo(this.#gaps).slice(0, GAPS_REPORTED),
+      skippedBlocks: missingBlocks(this.#gaps),
     };
   }
 
@@ -170,7 +213,7 @@ export class Indexer {
         if (n <= this.#lastFast || (this.#lastBlock !== null && n <= this.#lastBlock) || !this.#chain.ready) continue;
         try {
           const ctx = this.#context(false);
-          const block = await parseBlock(this.#chain.api, n, ctx);
+          const block = await parseBlock(this.#chain.api, n, ctx, this.#at);
           if (this.#stopped) return;
           this.#lastFast = n;
           this.#fastFailures = 0;
@@ -276,11 +319,37 @@ export class Indexer {
       this.#lastBlock = saved;
       this.#coverageReset = this.#db.getMeta(META.indexFromTs) === null;
     }
+    this.#loadGaps(finalized);
     this.#initialized = true;
     const behind = Math.max(0, finalized - this.#lastBlock);
     log.info(`final feed from #${this.#lastBlock + 1} (finalized #${finalized}, ${behind} block${behind === 1 ? '' : 's'} to catch up)`);
     this.#prune();
-    return true;
+    // runtime versions of the backlog: a block then needs no extra round trips to find its metadata
+    if (behind > LEARN_VERSIONS_MIN_BLOCKS) await this.#chain.learnVersions(this.#lastBlock + 1, finalized);
+    return !this.#stopped;
+  }
+
+  /** Gaps from meta; on the first start with gap tracking, from the legacy list of skipped blocks. */
+  #loadGaps(finalized: number): void {
+    const raw = this.#db.getMeta(INDEX_GAPS_META);
+    if (raw !== null) {
+      this.#gaps = parseGaps(raw);
+    } else {
+      let legacy: number[] = [];
+      try {
+        const parsed: unknown = JSON.parse(this.#db.getMeta(META.skippedBlocks) ?? '[]');
+        if (Array.isArray(parsed)) legacy = parsed.filter((v): v is number => typeof v === 'number');
+      } catch {
+        legacy = [];
+      }
+      // block times estimated from the finalized head
+      const now = Date.now();
+      this.#gaps = gapsFromBlocks(legacy, { block: finalized, ts: now }, now);
+      this.#db.setMeta(INDEX_GAPS_META, serializeGaps(this.#gaps));
+    }
+    if (this.#gaps.length > 0) {
+      log.info(`${missingBlocks(this.#gaps)} blocks missing from the index in ${this.#gaps.length} gap${this.#gaps.length === 1 ? '' : 's'}; retried in the background`);
+    }
   }
 
   async #waitForMarket(): Promise<void> {
@@ -305,60 +374,132 @@ export class Indexer {
     return !this.#stopped;
   }
 
+  /** Parses final block `n` (main node, else the archive). */
+  #parseFinal(n: number): Promise<ParsedBlock> {
+    return this.#chain.withHistory((api) => parseBlock(api, n, this.#context(true), this.#at), n);
+  }
+
+  /**
+   * Pause after the `limited`-th rate-limit answer in a row: archive reads already wait
+   * out the shared cooldown in withHistory, so at most that long (never a busy loop).
+   */
+  #rateLimitPause(limited: number): number {
+    const cooldown = this.#chain.archiveCooldownMs;
+    return cooldown > 0 ? Math.min(cooldown, rateLimitRetryMs(limited)) : rateLimitRetryMs(limited);
+  }
+
   /** Parses finalized block `n` with retries. Never rejects. */
   async #fetch(n: number): Promise<Fetched> {
     const reused = await this.#fromFastCache(n);
     if (reused) return { kind: 'block', block: reused };
-    for (let attempt = 1; ; attempt++) {
+    for (let attempt = 1, limited = 0; ; ) {
       if (!(await this.#waitReady())) return { kind: 'stopped' };
       try {
-        const block = await this.#chain.withHistory((api) => parseBlock(api, n, this.#context(true)), n);
-        return { kind: 'block', block };
+        return { kind: 'block', block: await this.#parseFinal(n) };
       } catch (e) {
         if (this.#stopped) return { kind: 'stopped' };
+        if (isRateLimitError(e)) {
+          // the node asked us to slow down: wait, but never give the block up for it
+          limited++;
+          log.debug(`block #${n} rate limited (${limited} in a row): ${errMsg(e)}`);
+          if (!(await this.#sleep(this.#rateLimitPause(limited)))) return { kind: 'stopped' };
+          continue;
+        }
+        limited = 0;
         // retrying cannot help until the archive is back (its reconnects are throttled to one a minute)
         if (isPrunedStateError(e) && !(await this.#chain.archive())) return { kind: 'skip', reason: 'state pruned and archive unavailable' };
         if (attempt >= MAX_ATTEMPTS) return { kind: 'skip', reason: errMsg(e) };
         log.debug(`block #${n} attempt ${attempt}/${MAX_ATTEMPTS} failed: ${errMsg(e)}`);
         if (!(await this.#sleep(RETRY_DELAYS_MS[attempt - 1]))) return { kind: 'stopped' };
+        attempt++;
       }
     }
   }
 
   #commit(n: number, result: Exclude<Fetched, { kind: 'stopped' }>): void {
     if (result.kind === 'skip') {
+      const gaps = addSkip(this.#gaps, n, { afterTs: this.#lastTs, reason: result.reason, now: Date.now() });
       this.#db.transaction(() => {
         this.#db.setMeta(META.lastBlock, n);
-        this.#recordSkip(n);
+        this.#db.setMeta(INDEX_GAPS_META, serializeGaps(gaps));
+        this.#db.setMeta(META.skippedCount, Number(this.#db.getMeta(META.skippedCount) ?? 0) + 1);
       });
+      this.#gaps = gaps;
       this.#lastBlock = n;
       this.#reportSkip(n, result.reason);
       return;
     }
     const b = result.block;
+    const gaps = closeGaps(this.#gaps, n, b.ts);
     this.#db.transaction(() => {
       this.#db.replaceBlockTxs(n, b.txs);
       this.#db.setMeta(META.lastBlock, n);
       if (this.#coverageReset) this.#db.setMeta(META.indexFromTs, b.ts);
+      if (gaps !== this.#gaps) this.#db.setMeta(INDEX_GAPS_META, serializeGaps(gaps));
     });
+    this.#gaps = gaps;
     this.#coverageReset = false;
     this.#lastBlock = n;
+    this.#lastTs = b.ts;
     for (const k of this.#fastCache.keys()) if (k <= n) this.#fastCache.delete(k);
-    this.#bus.emit('txs', { block: n, final: true, txs: b.txs });
-    if (b.notices.length > 0) this.#bus.emit('notices', { block: n, notices: b.notices });
+    this.#emitFinal(b);
   }
 
-  #recordSkip(n: number): void {
-    let list: number[] = [];
-    try {
-      const parsed: unknown = JSON.parse(this.#db.getMeta(META.skippedBlocks) ?? '[]');
-      if (Array.isArray(parsed)) list = parsed.filter((v): v is number => typeof v === 'number');
-    } catch {
-      list = [];
+  #emitFinal(b: ParsedBlock): void {
+    this.#bus.emit('txs', { block: b.number, final: true, txs: b.txs });
+    if (b.notices.length > 0) this.#bus.emit('notices', { block: b.number, ts: b.ts, notices: b.notices });
+  }
+
+  // -------------------------------------------------------------------------
+  // Gaps
+  // -------------------------------------------------------------------------
+
+  /**
+   * One background pass over the skipped blocks that are due (as of `now`): newest
+   * first, up to 50 blocks. Runs only while the final feed is caught up, the chain is
+   * connected and the archive is not cooling down; a rate-limit answer ends the pass,
+   * any other failure postpones that gap (1 min doubling to 6 h). Returns the number
+   * of blocks filled. Called by a 30 s timer.
+   */
+  retryGaps(now = Date.now()): Promise<number> {
+    this.#gapPass ??= this.#runGapPass(now).finally(() => {
+      this.#gapPass = null;
+    });
+    return this.#gapPass;
+  }
+
+  async #runGapPass(now: number): Promise<number> {
+    let filled = 0;
+    for (let n = nextGapBlock(this.#gaps, now); n !== null && filled < GAP_BLOCKS_PER_PASS; n = nextGapBlock(this.#gaps, now)) {
+      const caughtUp = this.#lastBlock !== null && this.#target - this.#lastBlock <= BACKFILL_THRESHOLD;
+      if (this.#stopped || !this.#initialized || !caughtUp || !this.#chain.ready || this.#chain.archiveCooldownMs > 0) break;
+      let block: ParsedBlock;
+      try {
+        block = await this.#parseFinal(n);
+      } catch (e) {
+        if (this.#stopped || isRateLimitError(e)) break;
+        // one attempt per gap and pass: the next is due after its backoff
+        const gaps = deferGap(this.#gaps, n, Math.max(now, Date.now()), errMsg(e));
+        this.#db.setMeta(INDEX_GAPS_META, serializeGaps(gaps));
+        this.#gaps = gaps;
+        log.debug(`gap block #${n} still unavailable: ${errMsg(e)}`);
+        continue;
+      }
+      if (this.#stopped) break;
+      const gaps = fillGapBlock(this.#gaps, n, block.ts);
+      this.#db.transaction(() => {
+        this.#db.replaceBlockTxs(n, block.txs);
+        this.#db.setMeta(INDEX_GAPS_META, serializeGaps(gaps));
+      });
+      this.#gaps = gaps;
+      filled++;
+      this.#emitFinal(block);
     }
-    list.push(n);
-    this.#db.setMeta(META.skippedBlocks, JSON.stringify(list.slice(-SKIPPED_KEPT)));
-    this.#db.setMeta(META.skippedCount, Number(this.#db.getMeta(META.skippedCount) ?? 0) + 1);
+    if (filled > 0) {
+      const left = missingBlocks(this.#gaps);
+      log.info(`indexed ${filled} previously skipped block${filled === 1 ? '' : 's'}${left > 0 ? ` (${left} still missing)` : ''}`);
+    }
+    return filled;
   }
 
   // -------------------------------------------------------------------------
@@ -372,6 +513,11 @@ export class Indexer {
       const removed = this.#db.pruneTxs(cutoff);
       const from = Number(this.#db.getMeta(META.indexFromTs));
       if (Number.isFinite(from) && from > 0 && from < cutoff) this.#db.setMeta(META.indexFromTs, cutoff);
+      const gaps = pruneGaps(this.#gaps, cutoff);
+      if (gaps !== this.#gaps) {
+        this.#db.setMeta(INDEX_GAPS_META, serializeGaps(gaps));
+        this.#gaps = gaps;
+      }
       if (removed > 0) log.info(`pruned ${removed} transactions older than ${this.#cfg.txRetentionDays} days`);
     } catch (e) {
       log.error(`transaction pruning failed: ${errMsg(e)}`);
@@ -391,7 +537,7 @@ export class Indexer {
     return this.#coverage.value;
   }
 
-  /** One error line a minute at most; skips in between are counted into the next line (all are in meta). */
+  /** One error line a minute at most; skips in between are counted into the next line (all are in meta indexGaps). */
   #reportSkip(n: number, reason: string): void {
     const now = Date.now();
     if (now - this.#skipWarnedAt < SKIP_WARN_EVERY_MS) {

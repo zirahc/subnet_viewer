@@ -69,6 +69,11 @@ describe('parseAddressList', () => {
     const line = parseAddressList(`${long}:${A}`, [], notify).lines[0];
     expect(line.label).toHaveLength(MAX_LABEL_LENGTH);
     expect(line.note).toMatch(/shortened/);
+    // Counted in UTF-16 code units like the server, and never half an emoji.
+    const emoji = parseAddressList(JSON.stringify([{ address: A, label: `a${'🙂'.repeat(40)}` }]), [], notify).lines[0];
+    expect(emoji.label).toBe(`a${'🙂'.repeat(31)}`);
+    expect(emoji.note).toMatch(/shortened/);
+    expect(parseAddressList(`${'🙂'.repeat(32)}:${A}`, [], notify).lines[0].note).toBeNull();
   });
 
   it('accepts JSON: an address array, wallet objects or an exported config', () => {

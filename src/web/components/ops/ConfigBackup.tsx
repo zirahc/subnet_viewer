@@ -1,11 +1,15 @@
-/** Backup of the server-side setup (watchlist, tracked wallets, alert rules) as a JSON file, and restore from one. */
+/**
+ * Backup of the setup (watchlist, tracked wallets, alert rules) as a JSON file,
+ * and restore from one: the account's setup when signed in, this browser's
+ * when browsing as a guest.
+ */
 import { useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import type { AppConfig } from '../../../shared/types';
-import { api, errorMessage } from '../../lib/api';
+import { errorMessage } from '../../lib/api';
 import { fmtDateTime, fmtNum } from '../../lib/format';
 import { toast } from '../../lib/notify';
-import { applyRemoteConfig, useStore } from '../../lib/store';
+import { replaceConfig, selectIsGuest, useStore } from '../../lib/store';
 import { IconDownload, IconUpload } from '../icons';
 import { Button, Card, Dialog } from '../ui';
 import { configJson, MAX_CONFIG_FILE_BYTES, parseConfigFile } from './configFile';
@@ -62,6 +66,7 @@ function ComparisonTable({ current, next }: { current: AppConfig; next: ConfigSu
 export function ConfigBackup() {
   const config = useStore((s) => s.config);
   const saving = useStore((s) => s.configSaving);
+  const guest = useStore(selectIsGuest);
   const fileRef = useRef<HTMLInputElement>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
@@ -100,8 +105,7 @@ export function ConfigBackup() {
     setApplying(true);
     setApplyError(null);
     try {
-      const saved = await api.putConfig(pending.config);
-      applyRemoteConfig(saved);
+      const saved = await replaceConfig(pending.config);
       setPending(null);
       toast({
         tone: 'success',
@@ -123,8 +127,9 @@ export function ConfigBackup() {
     <Card title="Backup" subtitle="Your watchlist, tracked wallets and alert rules, as one file.">
       <div className="stack">
         <p className="t-small t-muted">
-          They are stored on the server and shared by every device. Keep a copy before a redeploy that may lose the database, or move them to another
-          deployment. Display preferences of this browser are not included.
+          {guest
+            ? 'They are saved in this browser only. Keep a copy, or move them to another browser. Display preferences are not included.'
+            : 'They are saved to your account and follow you to every device you sign in on. Keep a copy before a redeploy that may lose the database, or move them to another server. Display preferences of this browser are not included.'}
         </p>
         <div className={css.backupActions}>
           <Button size="sm" icon={<IconDownload size={14} />} disabled={!config} onClick={download}>
@@ -167,8 +172,9 @@ export function ConfigBackup() {
         {pending && config && (
           <div className="stack">
             <p className="t-small">
-              This replaces the watchlist, the tracked wallets and every alert rule on the server, for all devices. The server checks the file and keeps
-              numbers within their allowed ranges.
+              {guest
+                ? 'This replaces the watchlist, the tracked wallets and every alert rule saved in this browser.'
+                : 'This replaces the watchlist, the tracked wallets and every alert rule of your account, on all your devices. The server checks the file and keeps numbers within their allowed ranges.'}
             </p>
             <ComparisonTable current={config} next={pending.summary} />
             {applyError && (

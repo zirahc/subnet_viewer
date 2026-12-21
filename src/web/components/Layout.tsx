@@ -1,16 +1,18 @@
 /**
  * App shell: skip link, top bar, ticker, connection and warm-up banners, the
- * routed page inside an error boundary, toasts, the command palette and the
- * document title ("(3) SN64 · Subnet Viewer").
+ * offer to bring a guest's browser setup into the account after a sign-in,
+ * the routed page inside an error boundary, toasts, the command palette and
+ * the document title ("(3) SN64 · Subnet Viewer").
  */
-import { Component, useEffect, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import { Component, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import { Link, useLocation } from 'wouter';
+import { acceptMergeOffer, dismissMergeOffer, mergeOfferText, useMergeOffer } from '../lib/auth';
 import { fmtDuration, fmtNum, fmtPct } from '../lib/format';
 import { useConnection, useNow, usePageTitle } from '../lib/hooks';
 import { routes } from '../lib/links';
 import type { ToastTone } from '../lib/notify';
-import { useStore } from '../lib/store';
+import { selectUser, useStore } from '../lib/store';
 import { reconnectNow } from '../lib/stream';
 import { CommandPalette, openCommandPalette } from './CommandPalette';
 import { IconX } from './icons';
@@ -26,7 +28,9 @@ const RECONNECT_BANNER_AFTER_MS = 8000;
 export function Layout({ children }: { children: ReactNode }) {
   const [path] = useLocation();
   const main = useRef<HTMLElement>(null);
+  const head = useRef<HTMLDivElement>(null);
   const shownPath = useRef(path);
+  useAppHeadHeight(head);
 
   useEffect(() => {
     if (path === shownPath.current) return;
@@ -48,11 +52,12 @@ export function Layout({ children }: { children: ReactNode }) {
       >
         Skip to content
       </a>
-      <div className="app-head">
+      <div ref={head} className="app-head">
         <TopBar onOpenPalette={() => openCommandPalette()} />
         <TickerTape />
       </div>
       <StatusBanner />
+      <MergeBanner />
       <main id="main" ref={main} className="main" tabIndex={-1}>
         <ErrorBoundary resetKey={path}>{children}</ErrorBoundary>
       </main>
@@ -61,6 +66,27 @@ export function Layout({ children }: { children: ReactNode }) {
       <TitleSync />
     </div>
   );
+}
+
+/**
+ * Publishes the app header's height as --app-head-measured on <html>: base.css
+ * turns it into --app-head-h, the offset of everything sticky under the header
+ * (it changes when the ticker row appears, wraps or is turned off).
+ */
+function useAppHeadHeight(ref: RefObject<HTMLDivElement | null>): void {
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const root = document.documentElement;
+    const publish = (): void => root.style.setProperty('--app-head-measured', `${Math.round(el.getBoundingClientRect().height)}px`);
+    publish();
+    const ro = new ResizeObserver(publish);
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      root.style.removeProperty('--app-head-measured');
+    };
+  }, [ref]);
 }
 
 function TitleSync() {
@@ -80,9 +106,19 @@ function TitleSync() {
 /** Connection problems are announced (alert / status); informational notices are not. */
 const BANNER_ROLE: Partial<Record<ToastTone, 'alert' | 'status'>> = { critical: 'alert', error: 'alert', warning: 'status' };
 
-function Banner({ tone, children, actions }: { tone: ToastTone; children: ReactNode; actions?: ReactNode }) {
+function Banner({
+  tone,
+  children,
+  actions,
+  role = BANNER_ROLE[tone],
+}: {
+  tone: ToastTone;
+  children: ReactNode;
+  actions?: ReactNode;
+  role?: 'alert' | 'status';
+}) {
   return (
-    <div className={`banner banner-${tone}`} role={BANNER_ROLE[tone]}>
+    <div className={`banner banner-${tone}`} role={role}>
       <SeverityIcon severity={tone} />
       <div className="banner-text">{children}</div>
       {actions && <div className="banner-actions">{actions}</div>}
@@ -157,6 +193,40 @@ function StatusBanner() {
     );
   }
   return null;
+}
+
+/** After a sign-in: offers the subnets and wallets this browser has as a guest that the account lacks. */
+function MergeBanner() {
+  const offer = useMergeOffer();
+  const user = useStore(selectUser);
+  const [busy, setBusy] = useState(false);
+  if (offer === null || user === null || offer.userId !== user.id) return null;
+  const accept = async (): Promise<void> => {
+    setBusy(true);
+    try {
+      await acceptMergeOffer();
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Banner
+      tone="info"
+      role="status"
+      actions={
+        <>
+          <Button size="sm" variant="primary" loading={busy} onClick={() => void accept()}>
+            Add to account
+          </Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={dismissMergeOffer}>
+            Not now
+          </Button>
+        </>
+      }
+    >
+      {mergeOfferText(offer.extras)}
+    </Banner>
+  );
 }
 
 // ---------------------------------------------------------------------------

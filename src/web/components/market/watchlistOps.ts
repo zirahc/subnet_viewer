@@ -4,6 +4,7 @@
  */
 import type { SubnetSummary, WatchItem } from '../../../shared/types';
 import { ROOT_NETUID } from '../../../shared/types';
+import { parseDecimal } from '../ops/rules';
 
 /** Moves the item at `from` to index `to` (indexes into the original list). Same array when nothing moves. */
 export function moveItem<T>(list: readonly T[], from: number, to: number): readonly T[] {
@@ -47,17 +48,22 @@ export function patchItem(list: readonly WatchItem[], netuid: number, patch: Par
 
 /** Largest accepted per-subnet large-trade threshold (TAO). */
 export const MAX_THRESHOLD_TAO = 1_000_000;
+/** Smallest per-subnet threshold the server keeps (LIMITS.minOverrideTao); it would raise a smaller one. */
+export const MIN_THRESHOLD_TAO = 0.001;
 
 /**
- * Parses the threshold field: '' clears the override (null); otherwise a
- * positive number up to MAX_THRESHOLD_TAO. Returns an error message when invalid.
+ * Parses the threshold field: '' clears the override (null); otherwise a TAO
+ * amount from MIN_THRESHOLD_TAO to MAX_THRESHOLD_TAO, written as a plain
+ * decimal (grouping allowed; no hex or exponents). Returns an error message
+ * when invalid.
  */
 export function parseThreshold(text: string): { value: number | null } | { error: string } {
-  const t = text.trim().replace(/[,_\s]/g, '').replace(/^τ/, '');
+  const t = text.trim().replace(/^τ\s*/, '');
   if (t === '') return { value: null };
-  const n = Number(t);
-  if (!Number.isFinite(n)) return { error: 'Enter a TAO amount, or leave it empty.' };
+  const n = parseDecimal(t);
+  if (n === null) return { error: 'Enter a TAO amount such as 40, or leave it empty.' };
   if (n <= 0) return { error: 'Must be above 0.' };
+  if (n < MIN_THRESHOLD_TAO) return { error: `At least τ${MIN_THRESHOLD_TAO}.` };
   if (n > MAX_THRESHOLD_TAO) return { error: `At most τ${MAX_THRESHOLD_TAO.toLocaleString('en-US')}.` };
   return { value: Math.round(n * 1e6) / 1e6 };
 }

@@ -1,19 +1,20 @@
 /**
  * Whale tape: large alpha trades across every subnet, newest first: at least
- * the whale threshold in TAO, or 1% of the pool. History comes from one
- * indexed query, live rows from the global transaction ring.
+ * the whale threshold in TAO, or 1% of the pool. The rows live in the store's
+ * tape (live whale rows that other activity cannot push out), seeded from the
+ * index and seeded again after a reconnect or a new whale size.
  */
 import { useMemo } from 'react';
-import { api } from '../../lib/api';
+import { Link } from 'wouter';
 import { fmtNum, fmtPct } from '../../lib/format';
-import { useFetch, useGlobalTxs, useLocalStorage, useTxContext } from '../../lib/hooks';
-import { mergeTxPage } from '../../lib/store';
+import { useLocalStorage, useTxContext, useWhaleTape } from '../../lib/hooks';
+import { routes } from '../../lib/links';
+import { isWhaleTrade, WHALE_POOL_PCT } from '../../lib/whale';
 import { IconZap } from '../icons';
 import { TxList } from '../TxList';
 import { Button, Card, EmptyState, Segmented } from '../ui';
 import type { SegmentOption } from '../ui';
 import css from './Dashboard.module.css';
-import { isTapeTrade, TAPE_POOL_PCT } from './metrics';
 import { oneOf } from './persist';
 
 type SideFilter = 'all' | 'buy' | 'sell';
@@ -25,37 +26,47 @@ const SIDE_OPTIONS: readonly SegmentOption<SideFilter>[] = [
 ];
 const parseSide = oneOf<SideFilter>(['all', 'buy', 'sell']);
 
-/** Indexed history to start from; live rows are added on top. */
-const SEED_LIMIT = 100;
-const KEEP = 200;
-const SHOWN = 25;
+/** Rows on the dashboard; the live feed has the rest. */
+const SHOWN = 12;
+
+/** The live feed filtered to trades of at least the whale size (the 1%-of-pool rule has no feed filter). */
+export function whaleFeedHref(whaleTao: number, side: SideFilter): string {
+  const p = new URLSearchParams({ kind: 'trades', min: String(whaleTao) });
+  if (side !== 'all') p.set('side', side);
+  return `${routes.feed}?${p.toString()}`;
+}
 
 export function WhaleTape() {
   const { whaleTao } = useTxContext();
-  const live = useGlobalTxs();
-  const seed = useFetch(`whale-tape:${whaleTao}`, (signal) => api.txs({ minTao: whaleTao, limit: SEED_LIMIT }, { signal }));
+  const tape = useWhaleTape(whaleTao);
   const [side, setSide] = useLocalStorage<SideFilter>('sv.dashboard.tapeSide', 'all', parseSide);
 
-  const tape = useMemo(() => {
-    const liveRows = live.txs.filter((t) => isTapeTrade(t, whaleTao));
-    const seeded = (seed.data?.txs ?? []).filter((t) => isTapeTrade(t, whaleTao));
-    return mergeTxPage(liveRows, seeded, KEEP);
-  }, [live.txs, seed.data, whaleTao]);
-  const rows = useMemo(() => (side === 'all' ? tape : tape.filter((t) => t.side === side)), [tape, side]);
+  const rows = useMemo(
+    () => tape.txs.filter((t) => isWhaleTrade(t, whaleTao) && (side === 'all' || t.side === side)),
+    [tape.txs, whaleTao, side],
+  );
 
-  const loading = rows.length === 0 && (seed.loading || live.state === 'loading');
+  const loading = rows.length === 0 && (tape.state === 'idle' || tape.state === 'loading');
   return (
     <Card
       title="Whale tape"
-      subtitle={`Trades of τ${fmtNum(whaleTao)}+ or ${fmtPct(TAPE_POOL_PCT, { decimals: 0 })}+ of a pool, all subnets`}
+      subtitle={`Trades of τ${fmtNum(whaleTao)}+ or ${fmtPct(WHALE_POOL_PCT, { decimals: 0 })}+ of a pool, all subnets`}
       actions={<Segmented size="sm" ariaLabel="Trade side" value={side} onChange={setSide} options={SIDE_OPTIONS} />}
       flush
-      refreshing={seed.refreshing}
+      refreshing={tape.state === 'loading' && rows.length > 0}
+      footer={
+        <div className={css.railFoot}>
+          <Link href={whaleFeedHref(whaleTao, side)} className={css.railFootLink}>
+            Trades of τ{fmtNum(whaleTao)}+ in the feed
+          </Link>
+        </div>
+      }
     >
       <TxList
         txs={rows}
         limit={SHOWN}
         showSubnet
+        hideWhaleBadge
         loading={loading}
         ariaLabel="Whale trades"
         empty={
@@ -64,10 +75,10 @@ export function WhaleTape() {
           </EmptyState>
         }
       />
-      {seed.error && (
+      {tape.state === 'error' && (
         <div className={css.panelError} role="alert">
           <span>Could not load earlier whale trades.</span>
-          <Button size="sm" variant="ghost" onClick={seed.reload}>
+          <Button size="sm" variant="ghost" onClick={tape.reload}>
             Retry
           </Button>
         </div>

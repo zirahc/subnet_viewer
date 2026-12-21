@@ -59,6 +59,22 @@ export function isNarrowed(f: FeedFilter): boolean {
   return f.side !== 'all' || f.group !== 'all' || minTaoOf(f) !== null || f.ownerOnly;
 }
 
+/**
+ * Takes the final live rows that match the filter into the fetched pages, so
+ * rows stay listed after they fall out of the bounded live ring. While older
+ * pages remain, rows older than the oldest fetched row stay out (no gap above
+ * "Load more"). Returns the same array when nothing new was taken.
+ */
+export function absorbLive(pages: readonly TxRecord[], live: readonly TxRecord[], netuid: number, filter: FeedFilter, hasMore: boolean): readonly TxRecord[] {
+  let oldest: TxRecord | null = null;
+  if (hasMore) for (const t of pages) if (oldest === null || compareTx(t, oldest) > 0) oldest = t;
+  const ids = new Set(pages.map((t) => t.id));
+  const fresh = live.filter(
+    (t) => t.final && !ids.has(t.id) && (oldest === null || compareTx(t, oldest) <= 0) && matchesFilter(t, netuid, filter),
+  );
+  return fresh.length === 0 ? pages : [...fresh, ...pages].sort(compareTx);
+}
+
 export interface MergeOptions {
   netuid: number;
   filter: FeedFilter;

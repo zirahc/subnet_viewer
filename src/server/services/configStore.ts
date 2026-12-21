@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { AlertScope, AlertSettings, AppConfig, PriceLevelRule, TrackedWallet, WatchItem } from '../../shared/types.js';
+import type { AlertScope, AlertSettings, AppConfig, ConfigLimits, PriceLevelRule, TrackedWallet, WatchItem } from '../../shared/types.js';
 import type { Bus } from '../bus.js';
 import { isValidAddress } from '../chain/codec.js';
 import type { ServerConfig } from '../config.js';
@@ -8,15 +8,13 @@ import { createLogger, errMsg } from '../log.js';
 
 const log = createLogger('config');
 
-/** Settings key of the persisted AppConfig. */
-export const CONFIG_KEY = 'config';
-
 export const FALLBACK_WATCHLIST: readonly number[] = [64, 51, 4, 8, 120, 3];
 
 export const LIMITS = {
-  watchlist: 256,
-  wallets: 200,
-  priceLevels: 200,
+  /** Per-account list caps (CONFIG_LIMITS): larger lists are rejected. */
+  watchlist: 64,
+  wallets: 50,
+  priceLevels: 50,
   noteChars: 280,
   labelChars: 64,
   idChars: 64,
@@ -26,6 +24,13 @@ export const LIMITS = {
   minOverrideTao: 0.001,
   maxLevelPrice: 1_000_000,
 } as const;
+
+/** The per-account list caps, as published to the web app (AccountInfo.limits). */
+export const CONFIG_LIMITS: Readonly<ConfigLimits> = Object.freeze({
+  watchlist: LIMITS.watchlist,
+  wallets: LIMITS.wallets,
+  priceLevels: LIMITS.priceLevels,
+});
 
 /** Rejected input; the message names the offending field. */
 export class ValidationError extends Error {
@@ -49,7 +54,7 @@ export interface ConfigSeed {
   wallets: ReadonlyArray<{ label: string; address: string }>;
 }
 
-/** The config of an empty database: env seeds (invalid wallet addresses are skipped) over the defaults. */
+/** The default config: env seeds (invalid wallet addresses are skipped) over the defaults. */
 export function defaultConfig(seed: ConfigSeed, now = Date.now()): AppConfig {
   const netuids = seed.watchlist.length > 0 ? seed.watchlist : FALLBACK_WATCHLIST;
   const wallets: TrackedWallet[] = [];
@@ -85,9 +90,12 @@ function fail(path: string, msg: string): never {
   throw new ValidationError(`${path} ${msg}`);
 }
 
-/** Trims, removes control characters and caps the length. */
+/** Trims, removes control characters and caps the length in characters (code points, as the web counts). */
 function cleanText(s: string, max: number): string {
-  return s.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
+  const t = s.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+  if (t.length <= max) return t;
+  const chars = Array.from(t);
+  return chars.length > max ? chars.slice(0, max).join('') : t;
 }
 
 function obj(v: unknown, path: string): Obj {
@@ -310,52 +318,101 @@ function deepFreeze<T>(v: T): T {
 // ConfigStore
 // ---------------------------------------------------------------------------
 
+type ConfigDb = Pick<Db, 'listUserConfigs' | 'setUserConfig' | 'deleteUserConfig'>;
+
 /**
- * The single user's configuration (watchlist, tracked wallets, alert rules),
- * persisted in settings. An empty database is seeded from DEFAULT_WATCHLIST /
- * DEFAULT_WALLETS; a stored config that no longer validates falls back to the
- * defaults (and is left in the database until the next save). The returned
- * config is frozen.
+ * Every account's configuration (watchlist, tracked wallets, alert rules), stored
+ * in user_configs and all held in memory (the table is small); the alert engine
+ * iterates them. Guests get `guestDefault()`, built from DEFAULT_WATCHLIST /
+ * DEFAULT_WALLETS; their own copy lives in their browser. A stored config that
+ * no longer validates falls back to the defaults (and stays in the database until
+ * the user saves again). Returned configs are frozen.
  */
 export class ConfigStore {
-  readonly #db: Pick<Db, 'getSetting' | 'setSetting'>;
+  readonly #db: ConfigDb;
   readonly #bus: Pick<Bus, 'emit'>;
-  #config: AppConfig;
+  readonly #seed: ConfigSeed;
+  readonly #guest: AppConfig;
+  readonly #configs = new Map<number, AppConfig>();
 
-  constructor(db: Pick<Db, 'getSetting' | 'setSetting'>, bus: Pick<Bus, 'emit'>, cfg: Pick<ServerConfig, 'defaultWatchlist' | 'defaultWallets'>) {
+  constructor(db: ConfigDb, bus: Pick<Bus, 'emit'>, cfg: Pick<ServerConfig, 'defaultWatchlist' | 'defaultWallets'>) {
     this.#db = db;
     this.#bus = bus;
-    const seed = { watchlist: cfg.defaultWatchlist, wallets: cfg.defaultWallets };
-    const stored = db.getSetting(CONFIG_KEY);
-    let config: AppConfig | null = null;
-    if (stored !== null) {
-      try {
-        const updatedAt = isObj(stored) && typeof stored.updatedAt === 'number' && Number.isFinite(stored.updatedAt) ? stored.updatedAt : Date.now();
-        config = normalizeConfig(stored, updatedAt);
-      } catch (e) {
-        log.error(`stored config is invalid (${errMsg(e)}); using defaults until it is saved again`);
+    this.#seed = { watchlist: cfg.defaultWatchlist, wallets: cfg.defaultWallets };
+    this.#guest = deepFreeze(defaultConfig(this.#seed));
+    let invalid = 0;
+    for (const row of db.listUserConfigs()) {
+      let config: AppConfig | null = null;
+      if (row.config !== null) {
+        try {
+          const stored = row.config;
+          const updatedAt = isObj(stored) && typeof stored.updatedAt === 'number' && Number.isFinite(stored.updatedAt) ? stored.updatedAt : row.updatedAt;
+          config = normalizeConfig(stored, updatedAt);
+        } catch (e) {
+          log.error(`stored config of user ${row.userId} is invalid (${errMsg(e)}); using defaults until it is saved again`);
+        }
       }
-    }
-    if (config === null) {
-      config = defaultConfig(seed);
-      if (stored === null) {
-        db.setSetting(CONFIG_KEY, config);
-        log.info(`seeded config: watchlist ${config.watchlist.map((w) => w.netuid).join(', ')}; ${config.wallets.length} tracked wallet(s)`);
+      if (config === null) {
+        invalid++;
+        config = defaultConfig(this.#seed);
       }
+      this.#configs.set(row.userId, deepFreeze(config));
     }
-    this.#config = deepFreeze(config);
+    log.info(`loaded ${this.#configs.size} user config(s)${invalid > 0 ? ` (${invalid} replaced by defaults)` : ''}`);
   }
 
-  get(): AppConfig {
-    return this.#config;
+  /** What guests (and new accounts without an imported config) start from. */
+  guestDefault(): AppConfig {
+    return this.#guest;
   }
 
-  /** Validates, persists and broadcasts a whole new config; throws ValidationError on bad input. */
-  replace(input: unknown): AppConfig {
-    const next = deepFreeze(normalizeConfig(input, Math.max(Date.now(), this.#config.updatedAt + 1)));
-    this.#db.setSetting(CONFIG_KEY, next);
-    this.#config = next;
-    this.#bus.emit('config', next);
+  /** The user's config (the defaults when the user has none stored). */
+  get(userId: number): AppConfig {
+    return this.#configs.get(userId) ?? this.#guest;
+  }
+
+  has(userId: number): boolean {
+    return this.#configs.has(userId);
+  }
+
+  /** Every loaded user config (for the alert engine). */
+  entries(): IterableIterator<[number, AppConfig]> {
+    return this.#configs.entries();
+  }
+
+  get size(): number {
+    return this.#configs.size;
+  }
+
+  /** Validates `input` like replace() without storing it; throws ValidationError. */
+  validate(input: unknown): AppConfig {
+    return normalizeConfig(input, Date.now());
+  }
+
+  /**
+   * Stores the first config of a new account: `input` (e.g. the guest's browser
+   * config, validated like replace()) or the defaults. Not broadcast.
+   */
+  create(userId: number, input?: unknown): AppConfig {
+    const config = deepFreeze(input === undefined ? defaultConfig(this.#seed) : normalizeConfig(input, Date.now()));
+    this.#db.setUserConfig(userId, config, config.updatedAt);
+    this.#configs.set(userId, config);
+    return config;
+  }
+
+  /** Validates, persists and broadcasts the user's whole new config; throws ValidationError on bad input. */
+  replace(userId: number, input: unknown): AppConfig {
+    const prev = this.#configs.get(userId);
+    const next = deepFreeze(normalizeConfig(input, Math.max(Date.now(), (prev?.updatedAt ?? 0) + 1)));
+    this.#db.setUserConfig(userId, next, next.updatedAt);
+    this.#configs.set(userId, next);
+    this.#bus.emit('config', { userId, config: next });
     return next;
+  }
+
+  /** Forgets a deleted account's config. */
+  delete(userId: number): void {
+    this.#db.deleteUserConfig(userId);
+    this.#configs.delete(userId);
   }
 }

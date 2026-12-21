@@ -177,3 +177,10 @@
   font-size: 12px;
   color: var(--text-1);
 }
+
+/* Index gaps under "Missing blocks": one range per line. */
+.gapList {
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}

@@ -108,6 +108,23 @@
   color: var(--text-2);
 }
 
+/* Touch: a taller hit area for each project link; the wider row gap keeps them apart. */
+@media (pointer: coarse) {
+  .links {
+    row-gap: 12px;
+  }
+
+  .link {
+    position: relative;
+  }
+
+  .link::after {
+    position: absolute;
+    inset: -6px -4px;
+    content: '';
+  }
+}
+
 .description {
   display: -webkit-box;
   max-width: 90ch;
@@ -262,7 +279,8 @@
 
 .kpis {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
+  /* Two columns on a phone; all nine tiles in one row from about 1380px. */
+  grid-template-columns: repeat(auto-fit, minmax(min(128px, calc(50% - var(--space-5))), 1fr));
   gap: var(--space-4) var(--space-5);
   padding: var(--card-pad);
   border: 1px solid var(--border);

@@ -1,19 +1,22 @@
 /**
  * Top bar: brand, primary navigation, command-palette trigger, TAO/USD, the
  * live block pill (best / finalized and connection state), the alerts bell
- * with its recent-alerts menu, the 3-state theme toggle and settings.
+ * with its recent-alerts menu (guests get none: the menu invites them to sign
+ * in), the 3-state theme toggle, settings and the account control.
  */
 import { useEffect, useRef, useState } from 'react';
 import type { ComponentType } from 'react';
 import { Link, useLocation } from 'wouter';
 import { fmtBlock, fmtDuration, fmtNum, fmtPct, fmtUsd } from '../lib/format';
-import { MOD_LABEL, useConnection, useDismiss, useNow } from '../lib/hooks';
-import { routes } from '../lib/links';
+import { alertTitleText } from '../lib/alertText';
+import { MOD_LABEL, useConnection, useDismiss, useNow, useOverflowEdges, useRevealActive } from '../lib/hooks';
+import { authHref, routes } from '../lib/links';
 import { alertHref } from '../lib/notify';
-import { loadRecentAlerts, markAlertsRead, useStore, useTaoUsd } from '../lib/store';
+import { loadRecentAlerts, markAlertsRead, selectIsGuest, useStore, useTaoUsd } from '../lib/store';
 import { reconnectNow } from '../lib/stream';
 import { cycleThemeMode, useThemeMode } from '../lib/theme';
 import type { ThemeMode } from '../lib/theme';
+import { AccountControl } from './account/AccountMenu';
 import type { IconProps } from './icons';
 import {
   IconActivity,
@@ -49,6 +52,10 @@ const NAV: readonly NavItem[] = [
 
 export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
   const [path] = useLocation();
+  const nav = useRef<HTMLElement>(null);
+  // Narrow screens: the nav row scrolls, fades at the side with more pages and keeps the current page in view.
+  useOverflowEdges(nav);
+  useRevealActive(nav, '[aria-current="page"]', path);
   return (
     <header className="topbar">
       <div className="topbar-row">
@@ -61,7 +68,7 @@ export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
             <span className="brand-sub">Bittensor · finney</span>
           </span>
         </Link>
-        <nav className="nav" aria-label="Main">
+        <nav ref={nav} className="nav" aria-label="Main">
           {NAV.map((item) => {
             const active = item.match(path);
             return (
@@ -90,12 +97,15 @@ export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
           <TaoPrice />
           <BlockPill />
           <AlertsBell />
-          <ThemeToggle />
+          <span className="topbar-theme">
+            <ThemeToggle />
+          </span>
           <Tooltip content="Settings" describe={false}>
             <Link href={routes.settings} className={cx('icon-btn', path.startsWith('/settings') && 'is-active')} aria-label="Settings">
               <IconSliders />
             </Link>
           </Tooltip>
+          <AccountControl />
         </div>
       </div>
     </header>
@@ -194,7 +204,8 @@ function BlockPill() {
 }
 
 function AlertsBell() {
-  const unread = useStore((s) => s.unreadAlerts);
+  const guest = useStore(selectIsGuest);
+  const unread = useStore((s) => (selectIsGuest(s) ? 0 : s.unreadAlerts));
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -228,7 +239,34 @@ function AlertsBell() {
         aria-haspopup="dialog"
         onClick={() => setOpen((o) => !o)}
       />
-      {open && <AlertsMenu onClose={() => setOpen(false)} />}
+      {open && (guest ? <GuestAlertsMenu onClose={() => setOpen(false)} /> : <AlertsMenu onClose={() => setOpen(false)} />)}
+    </div>
+  );
+}
+
+/** Guests get no alerts: alerts run on the server for an account. */
+function GuestAlertsMenu({ onClose }: { onClose: () => void }) {
+  const [path] = useLocation();
+  const signupOpen = useStore((s) => s.account?.signupOpen ?? false);
+  return (
+    <div className="menu bell-menu" role="dialog" aria-label="Alerts">
+      <div className="menu-head">
+        <span className="menu-title">Alerts</span>
+      </div>
+      <EmptyState compact title="Sign in to get alerts">
+        Alerts run on the server for your account: in the app, on Telegram or on Discord.
+      </EmptyState>
+      <div className="menu-foot cluster">
+        <Link href={authHref('signin', path)} className="menu-link" onClick={onClose}>
+          Sign in
+          <IconArrowRight size={14} />
+        </Link>
+        {signupOpen && (
+          <Link href={authHref('signup', path)} className="menu-link" onClick={onClose}>
+            Create an account
+          </Link>
+        )}
+      </div>
     </div>
   );
 }
@@ -263,7 +301,7 @@ function AlertsMenu({ onClose }: { onClose: () => void }) {
               <Link href={alertHref(a)} className={cx('alert-item', !a.read && 'is-unread')} onClick={onClose}>
                 <SeverityIcon severity={a.severity} />
                 <span className="alert-item-text">
-                  <span className="alert-item-title">{a.title}</span>
+                  <span className="alert-item-title">{alertTitleText(a.title)}</span>
                   <span className="alert-item-meta">
                     <Age ts={a.ts} suffix />
                     {!a.read && <span className="sr-only">, unread</span>}

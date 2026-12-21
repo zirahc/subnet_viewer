@@ -28,6 +28,8 @@
   --surface-3: light-dark(#ebebeb, #2a2a2a);          /* pressed / selected */
   --border: light-dark(rgba(11, 11, 11, 0.10), rgba(255, 255, 255, 0.10));
   --border-strong: light-dark(rgba(11, 11, 11, 0.18), rgba(255, 255, 255, 0.18));
+  /* Boundary of controls (inputs, selects, off switches): >= 3:1 against the card in both modes. */
+  --border-input: light-dark(rgba(11, 11, 11, 0.45), rgba(255, 255, 255, 0.4));
   --grid: light-dark(#e7e7e7, #303030);              /* hairline gridlines (solid) */
   --axis: light-dark(#c2c2c2, #474747);              /* baseline / axis */
 
@@ -40,6 +42,7 @@
   /* UI accent (links, focus, active nav, primary buttons) = categorical slot 1 */
   --accent: light-dark(#257de0, #338ced);
   --accent-ink: light-dark(#1b64be, #519ced);        /* accent used as text */
+  --accent-fill: light-dark(#1b64be, #1f6fd1);       /* accent behind text (--text-on-fill >= 4.5:1: 5.8 / 4.9) */
   --accent-wash: color-mix(in srgb, var(--accent) 12%, transparent);
   --focus-ring: 0 0 0 2px var(--surface-1), 0 0 0 4px var(--accent);
 
@@ -100,11 +103,14 @@
 
 /*
  * Colorblind-safe direction (Settings > "Up/down colors"): blue for up/buy,
- * orange for down/sell. Inks contrast-checked (>= 4.5:1) in both modes.
+ * orange for down/sell. The marks sit outside the categorical slots (deeper in
+ * light mode, lighter in dark mode than --series-1 / --series-2), so BUY/SELL
+ * never share a color with a category on the same card (e.g. the supply bar).
+ * Marks >= 3:1 against the card, inks >= 4.5:1, in both modes.
  */
 :root[data-cvd="on"] {
-  --up-mark: light-dark(#257de0, #338ced);
-  --down-mark: light-dark(#f47230, #e76624);
-  --up-ink: light-dark(#1b64be, #519ced);
-  --down-ink: light-dark(#b5500f, #f18a59);
+  --up-mark: light-dark(#1a4f99, #8ec1ff);
+  --down-mark: light-dark(#c05a12, #ffa463);
+  --up-ink: light-dark(#1b4f99, #8ec1ff);
+  --down-ink: light-dark(#a84c0c, #ffa463);
 }

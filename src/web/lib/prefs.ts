@@ -27,6 +27,13 @@ export interface Prefs {
   ticker: boolean;
   /** Ages as "5m" (relative) or as local clock times (absolute). */
   timeFormat: TimeFormat;
+  /**
+   * Load images from hosts that on-chain owners choose (each image request
+   * shows that host the viewer's IP address and when they looked).
+   * Subnet logos: on by default. Wallet identity images: off (initials instead).
+   */
+  subnetLogos: boolean;
+  walletImages: boolean;
 }
 
 export const DEFAULT_PREFS: Readonly<Prefs> = Object.freeze({
@@ -39,6 +46,8 @@ export const DEFAULT_PREFS: Readonly<Prefs> = Object.freeze({
   cardTxCount: 8,
   ticker: true,
   timeFormat: 'relative',
+  subnetLogos: true,
+  walletImages: false,
 });
 
 export const CARD_TX_COUNT_RANGE = { min: 3, max: 20 } as const;
@@ -72,6 +81,8 @@ export function sanitizePrefs(input: unknown): Prefs {
     cardTxCount: Math.min(CARD_TX_COUNT_RANGE.max, Math.max(CARD_TX_COUNT_RANGE.min, count)),
     ticker: bool(o.ticker, DEFAULT_PREFS.ticker),
     timeFormat: pick(o.timeFormat, ['relative', 'absolute'] as const, DEFAULT_PREFS.timeFormat),
+    subnetLogos: bool(o.subnetLogos, DEFAULT_PREFS.subnetLogos),
+    walletImages: bool(o.walletImages, DEFAULT_PREFS.walletImages),
   };
 }
 

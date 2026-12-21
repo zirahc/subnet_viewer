@@ -1,4 +1,4 @@
-/** Display preferences of this browser: theme, direction colors, density, currency, time format and card size. */
+/** Display preferences of this browser: theme, direction colors, density, images from other sites, currency, time format and card size. */
 import type { ReactNode } from 'react';
 import { toast } from '../../lib/notify';
 import { CARD_TX_COUNT_RANGE, resetPrefs, setPrefs, usePrefs } from '../../lib/prefs';
@@ -102,6 +102,19 @@ export function DisplayPrefs() {
           </Pref>
           <Pref label="Ticker" help="Watchlist prices scrolling under the top bar.">
             <Toggle checked={prefs.ticker} onChange={(ticker) => setPrefs({ ticker })} label="Show ticker" hideLabel />
+          </Pref>
+        </div>
+      </Card>
+      <Card
+        title="Load images from other sites"
+        subtitle="Subnet and wallet owners choose where their images are hosted. Loading one shows that site your IP address and when you looked."
+      >
+        <div className={css.prefs}>
+          <Pref label="Subnet logos" help="On a subnet's page. Off: the subnet's symbol instead.">
+            <Toggle checked={prefs.subnetLogos} onChange={(subnetLogos) => setPrefs({ subnetLogos })} label="Load subnet logos" hideLabel />
+          </Pref>
+          <Pref label="Wallet identity images" help="On a wallet's page. Off: initials instead, so the wallet's owner cannot see who looked it up.">
+            <Toggle checked={prefs.walletImages} onChange={(walletImages) => setPrefs({ walletImages })} label="Load wallet identity images" hideLabel />
           </Pref>
         </div>
       </Card>

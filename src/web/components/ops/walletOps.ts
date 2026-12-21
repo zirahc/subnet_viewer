@@ -5,13 +5,14 @@
  */
 import type { AppConfig, SubnetSummary, TrackedWallet } from '../../../shared/types';
 import { ROOT_NETUID } from '../../../shared/types';
-import { MAX_LABEL_LENGTH } from './addressList';
+import { clipText, MAX_LABEL_LENGTH, oneLine } from './addressList';
 
-/** One line, single spaces, at most MAX_LABEL_LENGTH characters. */
+/**
+ * One line, single spaces, at most MAX_LABEL_LENGTH UTF-16 code units (the
+ * server's measure) and never half an emoji.
+ */
 export function normalizeLabel(text: string): string {
-  const label = text.replace(/\s+/g, ' ').trim();
-  const chars = [...label];
-  return chars.length <= MAX_LABEL_LENGTH ? label : chars.slice(0, MAX_LABEL_LENGTH).join('').trimEnd();
+  return clipText(oneLine(text), MAX_LABEL_LENGTH);
 }
 
 /** Appends the wallets that are not tracked yet, in order. */

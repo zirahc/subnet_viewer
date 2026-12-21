@@ -1,6 +1,6 @@
 /** Health of each part of the server, judged from its status report. Pure. */
-import type { ServerStatus } from '../../../shared/types';
-import { fmtDuration, fmtNum, fmtPct } from '../../lib/format';
+import type { IndexGapInfo, ServerStatus } from '../../../shared/types';
+import { fmtBlock, fmtClock, fmtDuration, fmtNum, fmtPct } from '../../lib/format';
 import type { ConnState } from '../../lib/store';
 
 export type Health = 'good' | 'warning' | 'critical';
@@ -32,8 +32,27 @@ export function indexerCheck(ix: ServerStatus['indexer']): Check {
   if (ix.lastBlock === null) return { health: 'warning', text: 'Starting' };
   if (ix.backfilling) return { health: 'warning', text: `Catching up, ${fmtNum(ix.backfillRemaining)} blocks left` };
   if (ix.lagBlocks === null) return { health: 'warning', text: 'Waiting for the chain' };
-  if (ix.lagBlocks <= LAG_OK_BLOCKS) return { health: 'good', text: 'In sync' };
+  const missing = ix.skippedBlocks ?? 0;
+  if (ix.lagBlocks <= LAG_OK_BLOCKS) {
+    return missing > 0 ? { health: 'warning', text: `In sync, ${fmtNum(missing)} ${missing === 1 ? 'block' : 'blocks'} missing` } : { health: 'good', text: 'In sync' };
+  }
   return { health: ix.lagBlocks <= LAG_BAD_BLOCKS ? 'warning' : 'critical', text: `${fmtNum(ix.lagBlocks)} blocks behind` };
+}
+
+/** "Missing 12 blocks (#a–#b), retrying at 14:05" for one gap in the index. */
+export function gapText(g: IndexGapInfo, now?: number): string {
+  const n = g.to - g.from + 1;
+  const range = n === 1 ? fmtBlock(g.from) : `${fmtBlock(g.from)}–${fmtBlock(g.to)}`;
+  return `Missing ${fmtNum(n)} ${n === 1 ? 'block' : 'blocks'} (${range}), retrying at ${fmtClock(g.retryAt, now)}`;
+}
+
+/** The archive node's state: connected, idle until needed, or paused by its rate limit. */
+export function archiveText(chain: ServerStatus['chain'], now: number): string {
+  const until = chain.archiveThrottledUntil;
+  if (typeof until === 'number' && until > now) return `Rate-limited until ${fmtClock(until, now)}`;
+  if (chain.archiveConnected) return 'Connected';
+  if (chain.archiveIdle) return 'Idle (connects when needed)';
+  return 'Not connected';
 }
 
 /** `now` is in server time (chain-corrected), like `lastSnapshotAt`. */
@@ -49,8 +68,17 @@ export function historyCheck(market: ServerStatus['market']): Check {
   return { health: 'warning', text: `Loading, ${fmtPct(market.historyProgress, { decimals: 0 })}` };
 }
 
-export function accessCheck(auth: boolean): Check {
-  return auth ? { health: 'good', text: 'Password required' } : { health: 'warning', text: 'Open to anyone with the link' };
+/**
+ * Who can use the server: neutral facts, not health checks. Accounts keep each
+ * person's setup and alerts apart, so an open server is the normal case and the
+ * site password (APP_PASSWORD) is an optional extra gate.
+ */
+export function accountsText(signupOpen: boolean): string {
+  return signupOpen ? 'Sign-up open' : 'Sign-up closed';
+}
+
+export function sitePasswordText(auth: boolean): string {
+  return auth ? 'On' : 'Off';
 }
 
 const RANK: Record<Health, number> = { good: 0, warning: 1, critical: 2 };
@@ -65,7 +93,6 @@ export interface StatusChecks {
   indexer: Check;
   snapshot: Check;
   history: Check;
-  access: Check;
 }
 
 export function statusChecks(status: ServerStatus, conn: ConnState, now: number): StatusChecks {
@@ -75,7 +102,6 @@ export function statusChecks(status: ServerStatus, conn: ConnState, now: number)
     indexer: indexerCheck(status.indexer),
     snapshot: snapshotCheck(status.market, now),
     history: historyCheck(status.market),
-    access: accessCheck(status.auth),
   };
 }
 

@@ -88,7 +88,7 @@ export function ExposureBars({ bars, refreshing }: { bars: readonly ExposureBar[
         </table>
       )}
     >
-      <div ref={sizeRef} className={css.bars}>
+      <div ref={sizeRef} className={css.bars} style={{ minHeight: height }}>
         {width > 0 && (
           <svg
             className={css.barsSvg}

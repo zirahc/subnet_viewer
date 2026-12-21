@@ -197,7 +197,8 @@ export function FlowStrip({ summary, refreshing }: { summary: FlowSummary; refre
         </>
       }
     >
-      <div ref={sizeRef} className={css.flowPlot}>
+      {/* The plot's height is held before its width is measured, so nothing below jumps. */}
+      <div ref={sizeRef} className={css.flowPlot} style={{ minHeight: HEIGHT }}>
         {width > 0 && (
           <svg
             className={css.flowSvg}

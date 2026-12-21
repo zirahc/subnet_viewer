@@ -21,6 +21,18 @@
   --ctl-h-sm: 26px;
   --row-h: 32px;
   --content-max: 1680px;
+  /*
+   * Height of the sticky app header (top bar + ticker): the offset of anything
+   * sticky under it. The header scrolls away below 1024px, so 0 there; from
+   * 1024px Layout measures it (--app-head-measured) as the ticker comes and goes.
+   */
+  --app-head-h: 0px;
+}
+
+@media (min-width: 1024px) {
+  :root {
+    --app-head-h: var(--app-head-measured, 85px);
+  }
 }
 
 html[data-density="compact"] {
@@ -49,6 +61,8 @@ html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   scrollbar-color: var(--border-strong) transparent;
+  /* Anchors and focused fields scroll into view below the sticky header. */
+  scroll-padding-top: calc(var(--app-head-h) + 8px);
 }
 
 body {
@@ -117,6 +131,19 @@ a {
 }
 
 a:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Links inside running text are underlined: hue alone does not set them apart from the text (WCAG 1.4.1). */
+p a:not(.btn),
+.page-sub a,
+.card-sub a,
+.field-hint a,
+.toggle-desc a,
+.empty-body a,
+.kv-hint a,
+.t-small a {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -400,12 +427,12 @@ table {
 }
 
 .btn-primary {
-  background: var(--accent);
+  background: var(--accent-fill);
   color: var(--text-on-fill);
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 88%, var(--text-1));
+  background: color-mix(in srgb, var(--accent-fill) 88%, var(--text-1));
 }
 
 .btn-secondary {
@@ -497,7 +524,7 @@ table {
   width: 100%;
   height: var(--ctl-h);
   padding: 0 10px;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border-input);
   border-radius: var(--radius-s);
   background: var(--surface-1);
   color: var(--text-1);
@@ -599,7 +626,7 @@ table {
   width: 100%;
   height: var(--ctl-h);
   padding: 0 28px 0 10px;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border-input);
   border-radius: var(--radius-s);
   background: var(--surface-1);
   color: var(--text-1);
@@ -625,16 +652,20 @@ table {
   gap: 10px;
 }
 
+/* Off: a >= 3:1 outline and a dark thumb on a light track; on: a light thumb on the accent. */
 .toggle {
+  --toggle-w: 32px;
+  --toggle-h: 18px;
+  --thumb: 12px;
   position: relative;
   flex: none;
-  width: 32px;
-  height: 18px;
+  width: var(--toggle-w);
+  height: var(--toggle-h);
   margin-top: 1px;
   padding: 0;
-  border: 1px solid var(--border-strong);
-  border-radius: 9px;
-  background: var(--surface-3);
+  border: 1px solid var(--border-input);
+  border-radius: calc(var(--toggle-h) / 2);
+  background: var(--surface-2);
   transition:
     background-color var(--dur) var(--ease),
     border-color var(--dur) var(--ease);
@@ -642,14 +673,15 @@ table {
 
 .toggle-thumb {
   position: absolute;
-  top: 1px;
-  left: 1px;
-  width: 14px;
-  height: 14px;
+  top: calc((var(--toggle-h) - 2px - var(--thumb)) / 2);
+  left: 2px;
+  width: var(--thumb);
+  height: var(--thumb);
   border-radius: 50%;
-  background: var(--surface-1);
-  box-shadow: var(--shadow-1);
-  transition: transform var(--dur) var(--ease);
+  background: var(--text-2);
+  transition:
+    transform var(--dur) var(--ease),
+    background-color var(--dur) var(--ease);
 }
 
 .toggle[aria-checked="true"] {
@@ -658,7 +690,7 @@ table {
 }
 
 .toggle[aria-checked="true"] .toggle-thumb {
-  transform: translateX(14px);
+  transform: translateX(calc(var(--toggle-w) - 2px - 4px - var(--thumb)));
   background: var(--text-on-fill);
 }
 
@@ -734,6 +766,22 @@ table {
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
   scrollbar-width: none;
+}
+
+/*
+ * A row that scrolls sideways fades out at the side with more items
+ * (useOverflowEdges sets the attributes), so clipped items are announced visually.
+ */
+[data-more-end] {
+  mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
+}
+
+[data-more-start] {
+  mask-image: linear-gradient(to left, #000 calc(100% - 40px), transparent);
+}
+
+[data-more-start][data-more-end] {
+  mask-image: linear-gradient(to right, transparent, #000 40px, #000 calc(100% - 40px), transparent);
 }
 
 .tab {
@@ -873,7 +921,8 @@ table {
 .badge-tracked,
 .badge-info {
   background: var(--tracked-wash);
-  color: var(--tracked-ink);
+  /* Deeper than --tracked-ink in light mode: >= 4.5:1 also where the row behind adds its own accent wash. */
+  color: light-dark(#15509a, var(--tracked-ink));
 }
 
 .badge-warning {
@@ -1054,11 +1103,29 @@ table {
   color: var(--text-2);
 }
 
+/* The (i) icon stays 12px; its button is a 24px target (negative margin keeps the label line). */
 .stat-info {
   display: inline-flex;
-  color: var(--text-3);
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: -6px -6px -6px -4px;
+  padding: 0;
+  border: 0;
   border-radius: 50%;
+  background: transparent;
+  color: var(--text-2);
   cursor: help;
+}
+
+.stat-info:hover {
+  color: var(--text-1);
+}
+
+.stat-info:focus-visible {
+  outline-offset: -4px;
 }
 
 .stat-value {
@@ -1505,7 +1572,7 @@ table {
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  background: var(--accent);
+  background: var(--accent-fill);
   color: var(--text-on-fill);
   font-size: 18px;
   font-weight: 700;
@@ -1567,6 +1634,10 @@ table {
   align-items: center;
   gap: var(--space-2);
   margin-left: auto;
+}
+
+.topbar-theme {
+  display: contents;
 }
 
 .search-trigger {
@@ -1670,7 +1741,7 @@ table {
 }
 
 .pill-fin {
-  color: var(--text-3);
+  color: var(--text-2);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1722,7 +1793,12 @@ table {
   pointer-events: none;
 }
 
-@media (max-width: 1339px) {
+/*
+ * Below 1600px the search field shrinks to its icon (Ctrl K still opens it), so
+ * brand, navigation and tools, the account control included, share one row: a
+ * second row would push the page down when the account control appears.
+ */
+@media (max-width: 1599px) {
   .search-trigger {
     width: var(--ctl-h);
     padding: 0;
@@ -1747,6 +1823,11 @@ table {
   }
 }
 
+/*
+ * Phones: the six destinations share the row as icon-over-label items (all of
+ * them fit from about 360px). Narrower screens scroll the row, which fades out
+ * at the side with more items, and the current page is scrolled into view.
+ */
 @media (max-width: 640px) {
   .brand-sub,
   .tao-price,
@@ -1754,10 +1835,44 @@ table {
   .pill-fin {
     display: none;
   }
+
+  .nav {
+    gap: 0;
+  }
+
+  .nav-link {
+    flex: 1 0 auto;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    min-width: 56px;
+    height: 48px;
+    padding: 0 6px;
+    font-size: 11px;
+    line-height: 1.2;
+  }
 }
 
 @media (max-width: 480px) {
   .brand-text {
+    display: none;
+  }
+
+  .topbar-row {
+    column-gap: var(--space-2);
+  }
+
+  .topbar-tools {
+    gap: 4px;
+  }
+}
+
+/*
+ * Touch phones: 44px tools leave no room for all six beside the brand, so the
+ * theme switch stays in Settings → Appearance there.
+ */
+@media (max-width: 400px) and (pointer: coarse) {
+  .topbar-theme {
     display: none;
   }
 }
@@ -2395,6 +2510,11 @@ a.chip:hover .chip-name {
   overflow: hidden;
 }
 
+/* The cell clips overflow, which would cut an outset focus ring to two side bars. */
+.txl-acct :focus-visible {
+  outline-offset: -2px;
+}
+
 @container (max-width: 600px) {
   .txl-alpha {
     display: none;
@@ -2450,9 +2570,21 @@ a.chip:hover .chip-name {
   animation: row-in 700ms var(--ease);
 }
 
+/*
+ * Wide tables scroll sideways inside their card. Scroll shadows mark the side
+ * that has more columns: the covers (in the card's color, --tbl-bg) scroll with
+ * the content and hide a shadow once its edge is reached.
+ */
 .tbl-wrap {
+  --tbl-bg: var(--surface-1);
+  --tbl-shade: color-mix(in srgb, var(--text-1) 16%, transparent);
   max-width: 100%;
   overflow: auto;
+  background:
+    linear-gradient(to right, var(--tbl-bg) 40%, transparent) left / 32px 100% no-repeat local,
+    linear-gradient(to left, var(--tbl-bg) 40%, transparent) right / 32px 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, var(--tbl-shade), transparent) left / 12px 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, var(--tbl-shade), transparent) right / 12px 100% no-repeat scroll;
 }
 
 .tbl {
@@ -2773,6 +2905,110 @@ a.chip:hover .chip-name {
 @keyframes ticker-scroll {
   to {
     transform: translateX(-50%);
+  }
+}
+
+/* ------------------------------------------------------------------------ */
+/* Touch screens                                                             */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * Coarse pointers get larger targets: 44px for primary controls (buttons,
+ * inputs, tabs, navigation), at least 32px for secondary ones. Inline targets
+ * in dense rows (addresses, subnet chips, block links, copy buttons) keep
+ * their look and get an invisible, larger hit area instead.
+ */
+@media (pointer: coarse) {
+  :root {
+    --ctl-h: 44px;
+    --ctl-h-sm: 36px;
+  }
+
+  .nav-link,
+  .tab {
+    min-height: 44px;
+  }
+
+  .seg-item {
+    height: 36px;
+  }
+
+  .seg-sm .seg-item {
+    height: 32px;
+  }
+
+  .toggle {
+    --toggle-w: 44px;
+    --toggle-h: 26px;
+    --thumb: 18px;
+  }
+
+  .toggle::after,
+  .copy-btn::after,
+  .addr-link::after,
+  a.chip::after,
+  .txt-block::after,
+  .pill::after,
+  .kv dd a::after {
+    position: absolute;
+    content: '';
+  }
+
+  .toggle::after {
+    inset: -9px -4px;
+  }
+
+  .pill::after {
+    inset: -8px -2px;
+  }
+
+  .brand::after {
+    position: absolute;
+    inset: -8px;
+    content: '';
+  }
+
+  .copy-btn,
+  .addr-link,
+  a.chip,
+  .txt-block,
+  .pill,
+  .brand,
+  .kv dd a {
+    position: relative;
+  }
+
+  .copy-btn::after {
+    inset: -5px;
+  }
+
+  .addr-link::after,
+  a.chip::after,
+  .txt-block::after,
+  .kv dd a::after {
+    inset: -6px -2px;
+  }
+
+  /*
+   * Compact transaction rows clip their cells (to truncate), which would cut
+   * an outset hit area: there the subnet and account links fill the row height.
+   */
+  .txl-subnet {
+    display: flex;
+    align-items: center;
+  }
+
+  .txl-subnet,
+  .txl-acct,
+  .txl-acct .addr,
+  .txl-subnet > a.chip,
+  .txl-acct .addr-link {
+    align-self: stretch;
+  }
+
+  .txl-subnet > a.chip::after,
+  .txl-acct .addr-link::after {
+    content: none;
   }
 }
 

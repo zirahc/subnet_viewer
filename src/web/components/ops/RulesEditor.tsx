@@ -21,6 +21,23 @@ const SCOPE_OPTIONS = [
   { value: 'all' as const, label: 'All subnets' },
 ];
 
+/**
+ * The rule's master switch. Its accessible name is the rule ("Large trades
+ * alerts"), which does not change when it is flipped; the visible On / Off
+ * next to it repeats the state for sighted users (the switch announces it).
+ */
+function RuleSwitch({ title, enabled, onEnabled }: { title: string; enabled: boolean; onEnabled: (on: boolean) => void }) {
+  return (
+    <span className={css.ruleSwitch}>
+      <Toggle checked={enabled} onChange={onEnabled} label={`${title} alerts`} hideLabel />
+      {/* A second click target, like the label it replaces; keyboard and screen readers use the switch. */}
+      <span className={css.ruleState} aria-hidden="true" onClick={() => onEnabled(!enabled)}>
+        {enabled ? 'On' : 'Off'}
+      </span>
+    </span>
+  );
+}
+
 function RuleCard({
   title,
   help,
@@ -39,7 +56,7 @@ function RuleCard({
       title={title}
       subtitle={help}
       headingLevel={3}
-      actions={enabled !== null && onEnabled ? <Toggle checked={enabled} onChange={onEnabled} label={enabled ? 'On' : 'Off'} /> : undefined}
+      actions={enabled !== null && onEnabled ? <RuleSwitch title={title} enabled={enabled} onEnabled={onEnabled} /> : undefined}
     >
       <div className={css.ruleBody} data-off={enabled === false || undefined}>
         {children}
@@ -144,8 +161,18 @@ function RulesForm({ current }: { current: RulesDraft }) {
       <Segmented ariaLabel="Subnets this rule watches" size="sm" value={value} onChange={onChange} options={SCOPE_OPTIONS} />
     </FieldGroup>
   );
-  const push = (value: boolean, onChange: (v: boolean) => void): ReactNode => (
-    <Toggle checked={value} onChange={onChange} label="Push to Telegram / Discord" description="In-app alerts always show" />
+  // The visible label stays short; the name says which rule it belongs to (and starts with the visible text).
+  const push = (rule: string, value: boolean, onChange: (v: boolean) => void): ReactNode => (
+    <Toggle
+      checked={value}
+      onChange={onChange}
+      label={
+        <>
+          Push to Telegram / Discord<span className="sr-only"> for {rule} alerts</span>
+        </>
+      }
+      description="In-app alerts always show"
+    />
   );
   const d = draft;
 
@@ -172,12 +199,12 @@ function RulesForm({ current }: { current: RulesDraft }) {
             {num('largeTx.minPoolPct', 'Share of the pool TAO moved by one trade')}
             {scope(d.largeTx.scope, (s) => update({ ...d, largeTx: { ...d.largeTx, scope: s } }))}
           </div>
-          {push(d.largeTx.push, (p) => update({ ...d, largeTx: { ...d.largeTx, push: p } }))}
+          {push('Large trades', d.largeTx.push, (p) => update({ ...d, largeTx: { ...d.largeTx, push: p } }))}
         </RuleCard>
 
         <RuleCard
           title="Whales"
-          help={`Trades of at least this size get the WHALE mark everywhere and alert as critical. Now ${fmtTao(base.whaleTao)}.`}
+          help={`Pool trades of at least this size, or of 1% of the pool, get the WHALE mark everywhere and alert as warnings. Now ${fmtTao(base.whaleTao)}.`}
           enabled={null}
         >
           <div className={css.ruleFields}>{num('whaleTao')}</div>
@@ -196,10 +223,14 @@ function RulesForm({ current }: { current: RulesDraft }) {
           <Toggle
             checked={d.owner.sellsOnly}
             onChange={(sellsOnly) => update({ ...d, owner: { ...d.owner, sellsOnly } })}
-            label="Sells only"
+            label={
+              <>
+                Sells only<span className="sr-only"> for Subnet owners alerts</span>
+              </>
+            }
             description="Ignore owner buys and stake moves"
           />
-          {push(d.owner.push, (p) => update({ ...d, owner: { ...d.owner, push: p } }))}
+          {push('Subnet owners', d.owner.push, (p) => update({ ...d, owner: { ...d.owner, push: p } }))}
         </RuleCard>
 
         <RuleCard
@@ -209,7 +240,7 @@ function RulesForm({ current }: { current: RulesDraft }) {
           onEnabled={(enabled) => update({ ...d, wallets: { ...d.wallets, enabled } })}
         >
           <div className={css.ruleFields}>{num('wallets.minTao', '0 = every trade')}</div>
-          {push(d.wallets.push, (p) => update({ ...d, wallets: { ...d.wallets, push: p } }))}
+          {push('Tracked wallets', d.wallets.push, (p) => update({ ...d, wallets: { ...d.wallets, push: p } }))}
         </RuleCard>
 
         <RuleCard
@@ -234,7 +265,7 @@ function RulesForm({ current }: { current: RulesDraft }) {
             </FieldGroup>
             {scope(d.priceMove.scope, (s) => update({ ...d, priceMove: { ...d.priceMove, scope: s } }))}
           </div>
-          {push(d.priceMove.push, (p) => update({ ...d, priceMove: { ...d.priceMove, push: p } }))}
+          {push('Price moves', d.priceMove.push, (p) => update({ ...d, priceMove: { ...d.priceMove, push: p } }))}
         </RuleCard>
 
         <RuleCard
@@ -247,7 +278,7 @@ function RulesForm({ current }: { current: RulesDraft }) {
             {num('liquidity.pct')}
             {scope(d.liquidity.scope, (s) => update({ ...d, liquidity: { ...d.liquidity, scope: s } }))}
           </div>
-          {push(d.liquidity.push, (p) => update({ ...d, liquidity: { ...d.liquidity, push: p } }))}
+          {push('Liquidity drops', d.liquidity.push, (p) => update({ ...d, liquidity: { ...d.liquidity, push: p } }))}
         </RuleCard>
 
         <RuleCard
@@ -257,7 +288,7 @@ function RulesForm({ current }: { current: RulesDraft }) {
           onEnabled={(enabled) => update({ ...d, emissionGate: { ...d.emissionGate, enabled } })}
         >
           <div className={css.ruleFields}>{scope(d.emissionGate.scope, (s) => update({ ...d, emissionGate: { ...d.emissionGate, scope: s } }))}</div>
-          {push(d.emissionGate.push, (p) => update({ ...d, emissionGate: { ...d.emissionGate, push: p } }))}
+          {push('Emission gate', d.emissionGate.push, (p) => update({ ...d, emissionGate: { ...d.emissionGate, push: p } }))}
         </RuleCard>
 
         <RuleCard
@@ -266,7 +297,7 @@ function RulesForm({ current }: { current: RulesDraft }) {
           enabled={d.network.enabled}
           onEnabled={(enabled) => update({ ...d, network: { ...d.network, enabled } })}
         >
-          {push(d.network.push, (p) => update({ ...d, network: { ...d.network, push: p } }))}
+          {push('Network events', d.network.push, (p) => update({ ...d, network: { ...d.network, push: p } }))}
         </RuleCard>
       </div>
 

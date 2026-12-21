@@ -2,10 +2,48 @@
  * Alert rules editing: the numeric fields with their units and limits, text
  * parsing for inputs, and what the server changed on save. Price levels are
  * edited (and saved) separately. Pure.
+ *
+ * The limits are the server's (src/server/services/configStore.ts LIMITS and
+ * its clamps), so a value the form accepts is saved as typed.
  */
 import type { AlertSettings, PriceLevelRule } from '../../../shared/types';
 
 export type RulesDraft = Omit<AlertSettings, 'priceLevels'>;
+
+/** Digits, optionally grouped by threes with a comma, space or underscore, then an optional fraction. */
+const DECIMAL = /^(?:\d+|\d{1,3}(?:[\s,_]\d{3})+)(?:\.\d*)?$|^\.\d+$/;
+
+/**
+ * Strict decimal input: digits with an optional sign and fraction; the whole
+ * part may be grouped by threes ("1,250.5", "1 250.5"). Rejects what Number()
+ * would also read but nobody means in an amount field: hex ("0x10"),
+ * exponents ("1e2"), "Infinity", and anything that is not grouping by threes
+ * ("0,5" is not 5). null when rejected.
+ */
+export function parseDecimal(text: string): number | null {
+  let t = text.trim();
+  let sign = 1;
+  if (t.startsWith('-') || t.startsWith('\u2212')) {
+    sign = -1;
+    t = t.slice(1).trimStart();
+  } else if (t.startsWith('+')) {
+    t = t.slice(1).trimStart();
+  }
+  if (!DECIMAL.test(t)) return null;
+  const n = sign * Number(t.replace(/[\s,_]/g, ''));
+  return Number.isFinite(n) ? n : null;
+}
+
+/** A number as plain decimal text for an input, never in exponent form: 1.5e-7 → "0.00000015". */
+export function decimalText(n: number): string {
+  const s = String(n);
+  const m = /^(-?)(\d)(?:\.(\d+))?e([+-]\d+)$/.exec(s);
+  if (!m) return s;
+  const [, sign, int, frac = '', expText] = m;
+  const exp = Number(expText);
+  if (exp < 0) return `${sign}0.${'0'.repeat(-exp - 1)}${int}${frac}`;
+  return `${sign}${int}${frac}${'0'.repeat(Math.max(0, exp - frac.length))}`;
+}
 
 export type NumField = 'largeTx.minTao' | 'largeTx.minPoolPct' | 'whaleTao' | 'owner.minTao' | 'wallets.minTao' | 'priceMove.pct' | 'liquidity.pct';
 
@@ -25,7 +63,7 @@ export const NUM_FIELDS: Record<NumField, NumSpec> = {
   'owner.minTao': { label: 'Owner trade size', unit: 'τ', min: 0, max: 10_000_000, scale: 1 },
   'wallets.minTao': { label: 'Wallet trade size', unit: 'τ', min: 0, max: 10_000_000, scale: 1 },
   'priceMove.pct': { label: 'Price move', unit: '%', min: 0.1, max: 1000, scale: 1 },
-  'liquidity.pct': { label: 'Liquidity drop', unit: '%', min: 0.1, max: 100, scale: 1 },
+  'liquidity.pct': { label: 'Liquidity drop', unit: '%', min: 1, max: 100, scale: 1 },
 };
 
 export const NUM_FIELD_KEYS = Object.keys(NUM_FIELDS) as NumField[];
@@ -75,7 +113,7 @@ export function writeNum(d: RulesDraft, f: NumField, v: number): RulesDraft {
 
 /** Display text of a stored value (no floating-point noise: 0.0015 × 100 → "0.15"). */
 export function numText(f: NumField, stored: number): string {
-  return String(Number((stored * NUM_FIELDS[f].scale).toPrecision(12)));
+  return decimalText(Number((stored * NUM_FIELDS[f].scale).toPrecision(12)));
 }
 
 export type NumTexts = Record<NumField, string>;
@@ -89,10 +127,9 @@ export function textsOf(d: RulesDraft): NumTexts {
 /** Parses an input: the stored value, or an error message. */
 export function parseNum(f: NumField, text: string): { value: number } | { error: string } {
   const spec = NUM_FIELDS[f];
-  const t = text.trim().replace(/,/g, '');
-  if (t === '') return { error: 'Enter a number.' };
-  const shown = Number(t);
-  if (!Number.isFinite(shown)) return { error: 'Enter a number.' };
+  if (text.trim() === '') return { error: 'Enter a number.' };
+  const shown = parseDecimal(text);
+  if (shown === null) return { error: 'Enter a number, such as 12.5.' };
   if (shown < spec.min || shown > spec.max) {
     return { error: `Between ${spec.min.toLocaleString('en-US')} and ${spec.max.toLocaleString('en-US')} ${spec.unit}.` };
   }
@@ -139,6 +176,19 @@ export function adjustedFields(sent: RulesDraft, saved: RulesDraft): string[] {
 // ---------------------------------------------------------------------------
 // Price levels
 // ---------------------------------------------------------------------------
+
+/** Highest level price the server accepts (TAO per alpha); above it a save is refused. */
+export const MAX_LEVEL_PRICE = 1_000_000;
+
+/** Parses the level price field: the price (TAO per alpha), or an error message. */
+export function parseLevelPrice(text: string): { value: number } | { error: string } {
+  if (text.trim() === '') return { error: 'Enter a price above 0 (TAO per alpha).' };
+  const p = parseDecimal(text);
+  if (p === null) return { error: 'Enter a price such as 0.05 (TAO per alpha).' };
+  if (!(p > 0)) return { error: 'Enter a price above 0 (TAO per alpha).' };
+  if (p > MAX_LEVEL_PRICE) return { error: `At most ${MAX_LEVEL_PRICE.toLocaleString('en-US')} τ per α.` };
+  return { value: p };
+}
 
 export function newRuleId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();

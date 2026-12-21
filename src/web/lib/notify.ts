@@ -6,6 +6,7 @@
 import { useSyncExternalStore } from 'react';
 import { navigate } from 'wouter/use-browser-location';
 import type { AlertRecord, AlertSeverity } from '../../shared/types';
+import { alertBodyLines, alertFinality, alertTitleText, joinToastLines } from './alertText';
 import { routes } from './links';
 import { getPrefs, severityRank } from './prefs';
 
@@ -192,16 +193,27 @@ export function alertHref(alert: Pick<AlertRecord, 'netuid' | 'address'>): strin
   return routes.alerts;
 }
 
-/** Routes a new server alert to a toast, a beep and a desktop notification, per prefs. */
-export function notifyAlert(alert: AlertRecord): void {
+/**
+ * Routes a new server alert to a toast, a beep and a desktop notification, per
+ * prefs. They show the body as plain text without its explorer URL (the toast
+ * opens the subnet or wallet page; the history keeps the link). Finality is
+ * worked out now from the finalized head (`finalizedBlock`), not taken from
+ * the stored body.
+ */
+export function notifyAlert(alert: AlertRecord, finalizedBlock: number | null = null): void {
   const prefs = getPrefs();
   const rank = severityRank(alert.severity);
   const href = alertHref(alert);
+  const title = alertTitleText(alert.title);
+  const unconfirmed = alertFinality(alert, alert.block, finalizedBlock) === 'unconfirmed';
+  const lines = alertBodyLines(alert.body);
+  if (unconfirmed) lines.push('Unconfirmed: block not finalized yet');
   if (rank >= severityRank(prefs.toastMinSeverity)) {
-    toast({ tone: alert.severity, title: alert.title, body: alert.body, href, alertId: alert.id });
+    const body = joinToastLines(lines);
+    toast({ tone: alert.severity, title, body: body || undefined, href, alertId: alert.id });
   }
   if (prefs.sound && rank >= severityRank(prefs.soundMinSeverity)) beep(alert.severity);
   if (prefs.desktop && document.visibilityState === 'hidden') {
-    showDesktop(alert.title, alert.body, href, `sv-alert-${alert.id}`);
+    showDesktop(title, lines.join('\n'), href, `sv-alert-${alert.id}`);
   }
 }

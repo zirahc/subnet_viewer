@@ -6,7 +6,7 @@
 import { useId, useMemo } from 'react';
 import { Link } from 'wouter';
 import type { NetworkInfo } from '../../../shared/types';
-import { DASH, fmtBlock, fmtPct, fmtTao, fmtUsd } from '../../lib/format';
+import { DASH, fmtBlock, fmtClock, fmtPct, fmtTao, fmtTimestamp, fmtUsd } from '../../lib/format';
 import { useMoney } from '../../lib/hooks';
 import { routes } from '../../lib/links';
 import { selectWatchlist, useStore, useTaoUsd } from '../../lib/store';
@@ -42,7 +42,8 @@ function useWatchTotals() {
   const watch = useStore(selectWatchlist);
   const subnets = useStore(selectSubnets);
   const live = useStore(selectLive);
-  return useMemo(() => watchlistTotals(subnets, watch, live?.prices ?? null), [subnets, watch, live]);
+  const network = useStore(selectNetwork);
+  return useMemo(() => watchlistTotals(subnets, watch, live?.prices ?? null, network), [subnets, watch, live, network]);
 }
 
 function WatchlistHero() {
@@ -66,8 +67,8 @@ function WatchlistHero() {
               title="Cap-weighted price change of the watched subnets over 24 hours"
             />
             <span className={css.metaMuted}>
-              {t.count} {t.count === 1 ? 'subnet' : 'subnets'} · earn {fmtTao(t.taoPerDay, { compact: true })}/day ({fmtPct(t.emissionShare)} of
-              emission)
+              {t.count} {t.count === 1 ? 'subnet' : 'subnets'} · emission {fmtTao(t.taoPerDay, { compact: true })}/day ({fmtPct(t.emissionShare)} of
+              the network)
             </span>
           </div>
         ) : (
@@ -100,16 +101,25 @@ function TaoUsdTile() {
 function FlowTile() {
   const t = useWatchTotals();
   const money = useMoney();
+  const buys = money(t.buyTao24h ?? 0, { compact: true });
+  const sells = money(t.sellTao24h ?? 0, { compact: true });
+  // The value covers the full 24 hours (chain counters); indexed buys and sells may cover less.
   const hint =
-    t.buyTao24h !== null || t.sellTao24h !== null
-      ? `Buys ${money(t.buyTao24h ?? 0, { compact: true })} · sells ${money(t.sellTao24h ?? 0, { compact: true })}`
-      : 'Across the watched pools';
+    t.buyTao24h === null && t.sellTao24h === null ? (
+      'Across the watched pools'
+    ) : t.partialSince24h !== null ? (
+      <span title={`The transaction index covers these windows from ${fmtTimestamp(t.partialSince24h)}`}>
+        Indexed since {fmtClock(t.partialSince24h)}: buys {buys} · sells {sells}
+      </span>
+    ) : (
+      `Buys ${buys} · sells ${sells}`
+    );
   return (
     <StatTile
       label="Watchlist net flow 24h"
       value={<SignedValue tao={t.netFlow24h} />}
       hint={hint}
-      info="Net user TAO staked into the watched pools minus TAO unstaked out of them over 24 hours (chain counters). Buys and sells come from the transaction index."
+      info="Net user TAO staked into the watched pools minus TAO unstaked out of them over the full 24 hours (chain counters). Buys and sells come from the transaction index, which may cover less of the window: then the line below says since when."
     />
   );
 }

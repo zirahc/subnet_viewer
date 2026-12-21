@@ -12,11 +12,12 @@ import type { ReactNode } from 'react';
 import { Link } from 'wouter';
 import type { SubnetGate, SubnetSummary, WindowKey } from '../../../shared/types';
 import { ROOT_NETUID } from '../../../shared/types';
-import { fmtAlpha, fmtBlock, fmtNum, fmtPct, fmtPrice, fmtTao, fmtUsd, isFiniteNum } from '../../lib/format';
+import { fmtAlpha, fmtBlock, fmtClock, fmtNum, fmtPct, fmtPrice, fmtTao, fmtTimestamp, fmtUsd, isFiniteNum } from '../../lib/format';
 import { useMoney, useSubnet, useSubnetTxs, useTxContext } from '../../lib/hooks';
 import { EXPLORER_NAME, explorer, routes } from '../../lib/links';
 import { usePrefs } from '../../lib/prefs';
 import { useLivePrice, useStore, useTaoUsd } from '../../lib/store';
+import type { AppState } from '../../lib/store';
 import { Address } from '../Address';
 import { IconAlertTriangle, IconArrowRight, IconCheckCircle, IconCrown, IconExternal, IconRefresh } from '../icons';
 import { Sparkline } from '../Sparkline';
@@ -24,7 +25,7 @@ import { TxList } from '../TxList';
 import { Age, Button, cx, Delta, EmptyState, Flash, Loading, Meter, Segmented } from '../ui';
 import { SignedValue, StarToggle, StateBadge } from './bits';
 import { fmtDistance, gateZone } from './raceModel';
-import { liveView, ownerActionText, pressureOf, QUOTE_SIZES, quickBuyQuote, shownPrice } from './metrics';
+import { liveView, ownerActionText, partialSince, pressureOf, QUOTE_SIZES, quickBuyQuote, shownPrice } from './metrics';
 import type { QuoteSize } from './metrics';
 import { newerTx, useLatestOwnerTx } from './ownerActivity';
 import { PressureBar } from './PressureBar';
@@ -48,7 +49,7 @@ export const SubnetCard = memo(function SubnetCard({ netuid, note }: SubnetCardP
       {root ? <RootFigures s={s} /> : <CardPrice s={s} />}
       <CardStats s={s} />
       {!root && <CardGate gate={s.gate} />}
-      <CardPressure s={s} />
+      {!root && <CardPressure s={s} />}
       <CardActivity s={s} />
       <CardFooter s={s} />
     </article>
@@ -146,12 +147,29 @@ interface StatItem {
   hint?: ReactNode;
 }
 
+const selectNetwork = (st: AppState) => st.network;
+
+/** "123 trades", or "123 trades since 20:44" when the index covers only part of the window. */
+function TradeCount({ n, since }: { n: number; since: number | null }) {
+  const text = `${fmtNum(n)} ${n === 1 ? 'trade' : 'trades'}`;
+  if (since === null) return <>{text}</>;
+  return (
+    <span title={`Indexed trades only: the transaction index covers this window from ${fmtTimestamp(since)}`}>
+      {text} since {fmtClock(since)}
+    </span>
+  );
+}
+
 function CardStats({ s }: { s: SubnetSummary }) {
   const live = useLivePrice(s.netuid);
   const money = useMoney();
+  const network = useStore(selectNetwork);
   const v = liveView(s, live);
   const w24 = s.windows['24h'];
-  const trades = isFiniteNum(w24.buys) && isFiniteNum(w24.sells) ? `${w24.buys + w24.sells} trades` : undefined;
+  const trades =
+    isFiniteNum(w24.buys) && isFiniteNum(w24.sells) ? (
+      <TradeCount n={w24.buys + w24.sells} since={partialSince(w24, s.registeredAt, network)} />
+    ) : undefined;
   const items: StatItem[] =
     s.netuid === ROOT_NETUID
       ? [
@@ -240,18 +258,20 @@ const PRESSURE_WINDOWS = [
   { value: '24h', label: '24h' },
 ] as const satisfies ReadonlyArray<{ value: WindowKey; label: string }>;
 
+/** Buy vs sell pressure of an alpha subnet (root has no pool, so no trades to weigh). */
 function CardPressure({ s }: { s: SubnetSummary }) {
   const [win, setWin] = useState<'1h' | '24h'>('24h');
-  const p = pressureOf(s.windows[win]);
-  const root = s.netuid === ROOT_NETUID;
+  const network = useStore(selectNetwork);
+  const w = s.windows[win];
+  const p = pressureOf(w, partialSince(w, s.registeredAt, network));
   return (
-    <section className={css.section} aria-label={`${root ? 'Stake' : 'Buy and sell'} pressure`}>
+    <section className={css.section} aria-label={`SN${s.netuid} buy and sell pressure`}>
       <div className={css.sectionHead}>
-        <span className={css.sectionTitle}>{root ? 'Stake pressure' : 'Pressure'}</span>
-        <Segmented size="sm" ariaLabel="Pressure window" value={win} onChange={setWin} options={PRESSURE_WINDOWS} />
+        <span className={css.sectionTitle}>Pressure</span>
+        <Segmented size="sm" ariaLabel={`SN${s.netuid} pressure window`} value={win} onChange={setWin} options={PRESSURE_WINDOWS} />
       </div>
       {p ? (
-        <PressureBar pressure={p} root={root} windowLabel={win} />
+        <PressureBar pressure={p} windowLabel={win} />
       ) : (
         <p className={css.muted}>Waiting for the transaction index to cover this window.</p>
       )}
@@ -290,7 +310,7 @@ function CardActivity({ s }: { s: SubnetSummary }) {
       )}
       <section className={css.txs} aria-label={`Latest transactions on SN${s.netuid}`}>
         <div className={css.sectionHead}>
-          <span className={css.sectionTitle}>Live trades</span>
+          <span className={css.sectionTitle}>{root ? 'Live stakes' : 'Live trades'}</span>
           {!root && <span className={css.muted}>large ≥ τ{fmtNum(ctx.largeTao(s.netuid))}</span>}
         </div>
         {state === 'error' && txs.length === 0 ? (
@@ -309,7 +329,7 @@ function CardActivity({ s }: { s: SubnetSummary }) {
             limit={cardTxCount}
             loading={state === 'idle' || state === 'loading'}
             ariaLabel={`Latest transactions on SN${s.netuid}`}
-            empty={<EmptyState compact title="No trades indexed yet" />}
+            empty={<EmptyState compact title={root ? 'No stakes indexed yet' : 'No trades indexed yet'} />}
           />
         )}
       </section>
@@ -330,7 +350,7 @@ function QuickQuote({ s }: { s: SubnetSummary }) {
         type="button"
         className={css.quoteSize}
         onClick={() => setSize(next)}
-        aria-label={`Quote for buying ${size} TAO. Switch to ${next} TAO`}
+        aria-label={`Buy τ${size}: quote for buying ${size} TAO on SN${s.netuid}; activate for ${next} TAO`}
         title={`Switch to τ${next}`}
       >
         Buy τ{size}

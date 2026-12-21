@@ -67,6 +67,25 @@ export function vecCompactU8ToStr(v: ByteNumbers): string {
   return Buffer.from(bytes).toString('utf8');
 }
 
+/**
+ * Control, format (bidi overrides, zero-width spaces, BOM) and line/paragraph
+ * separator characters, except the zero-width joiner that emoji sequences need.
+ */
+const UNSAFE_CHARS = /(?!\u200d)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
+/**
+ * Text that anyone can write on chain (subnet names, symbols, identities), made
+ * safe to show and to put into alert titles: NFC-normalized, unsafe characters
+ * replaced by spaces, whitespace collapsed, trimmed, and capped at `max` code
+ * points. Without this, a name holding newlines or bidi overrides could forge
+ * the text of an alert ("OWNER BOUGHT" over "OWNER SOLD").
+ */
+export function cleanChainText(s: string, max: number): string {
+  const t = s.normalize('NFC').replace(UNSAFE_CHARS, ' ').replace(/\s+/gu, ' ').trim();
+  const cps = Array.from(t);
+  return cps.length > max ? cps.slice(0, max).join('').trimEnd() : t;
+}
+
 /** `Bytes` codec (bare, without the length prefix) or raw bytes -> UTF-8 string. */
 export function bytesToStr(b: Uint8Array | { toU8a(isBare?: boolean): Uint8Array }): string {
   const u8a = 'toU8a' in b && typeof b.toU8a === 'function' ? b.toU8a(true) : (b as Uint8Array);

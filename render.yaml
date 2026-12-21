@@ -4,11 +4,11 @@
 #
 # Plan choice (see README "Deploying on Render"):
 #   starter (0.5 CPU / 512 MB, $7/mo) + 1 GB disk ($0.25/mo)  <- default below
-#     Always on: alerts keep firing, history and settings persist across deploys.
+#     Always on: alerts keep firing; accounts, history and settings persist across deploys.
 #   free: delete the `disk:` block and set `plan: free`.
-#     Sleeps after 15 min without visitors, loses its database on every sleep/restart,
-#     and Telegram/Discord alerts only run while someone has the app open.
-#     Set DEFAULT_WATCHLIST / DEFAULT_WALLETS so a fresh start still knows your subnets.
+#     Sleeps after 15 min without visitors and loses its database on every sleep/restart:
+#     user ACCOUNTS (with their saved watchlists and alerts) are wiped each time.
+#     Fine for browsing as a guest (a guest's watchlist lives in their browser), not for accounts.
 services:
   - type: web
     name: subnet-viewer
@@ -17,7 +17,8 @@ services:
     region: oregon            # oregon | ohio | virginia | frankfurt | singapore (cannot be changed later)
     branch: main
     buildCommand: npm ci --include=dev && npm run build
-    startCommand: npm start
+    # node directly rather than `npm start`: one process fewer on a 512 MB instance.
+    startCommand: node dist/server/index.js
     healthCheckPath: /api/health
     autoDeployTrigger: commit
     envVars:
@@ -29,17 +30,15 @@ services:
         value: wss://archive.chain.opentensor.ai:443
       - key: DATA_DIR
         value: /var/data
-      # Protects the whole app with a browser login (user "admin" unless APP_USER is set).
-      # Strongly recommended: without it anyone with the URL can change your watchlist and alerts.
-      - key: APP_PASSWORD
-        sync: false
+      # Visitors browse as guests or sign up (watchlist, settings and alerts saved per account).
+      # No site password is needed. Optional, set in the dashboard if wanted:
+      #   SIGNUP_OPEN=false closes sign-up; MAX_USERS caps the number of accounts (default 1000);
+      #   APP_PASSWORD puts one shared browser login in front of the whole site.
+      # Telegram bot shared by every user; each user connects their own chat under Alerts.
+      # Discord needs nothing here: each user pastes their own webhook.
       - key: TELEGRAM_BOT_TOKEN
         sync: false
-      - key: TELEGRAM_CHAT_ID
-        sync: false
-      - key: DISCORD_WEBHOOK_URL
-        sync: false
-      # Seeds an empty database, e.g. "64,51,4,8" and "whale:5F...,owner:5C...".
+      # What guests and new accounts start with, e.g. "64,51,4,8" and "whale:5F...,owner:5C...".
       - key: DEFAULT_WATCHLIST
         sync: false
       - key: DEFAULT_WALLETS

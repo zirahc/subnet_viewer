@@ -69,6 +69,13 @@
   white-space: nowrap;
 }
 
+/* Single-sample bucket: replaces the open/high/low rows. */
+.tipNote {
+  max-width: 28ch;
+  margin: 2px 0;
+  color: var(--text-2);
+}
+
 .candleKey {
   flex: none;
   width: 8px;
@@ -97,4 +104,33 @@
   padding: 8px var(--card-pad);
   font-size: 12px;
   color: var(--text-2);
+}
+
+.sampledMark {
+  font-size: 11px;
+}
+
+/*
+ * lightweight-charts attribution, as a plain link at the end of the legend
+ * (the library's own logo sat inside the chart's role="img" element and over
+ * the first flow bars).
+ */
+.attribution {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  color: var(--text-2);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.attribution:hover {
+  color: var(--text-1);
+}
+
+@media (pointer: coarse) {
+  .attribution {
+    min-height: 24px;
+  }
 }

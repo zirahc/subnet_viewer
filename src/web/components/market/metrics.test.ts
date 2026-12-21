@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { summary, txRecord } from './fixtures';
 import {
+  bornAtOf,
   capWeightedSeries,
   isTapeTrade,
+  isWhaleTrade,
   liveView,
   momentumOf,
   ownerActionText,
+  partialSince,
   pressureOf,
   quickBuyQuote,
   rebaseChange,
@@ -107,6 +110,16 @@ describe('quickBuyQuote', () => {
   });
 });
 
+describe('isWhaleTrade', () => {
+  it('is the one rule behind the WHALE badge and the tape', () => {
+    expect(isTapeTrade).toBe(isWhaleTrade);
+    // A τ500 TAO transfer is big but not a pool trade: no WHALE badge.
+    expect(isWhaleTrade(txRecord(1, 1, { tao: 500, side: 'neutral', kind: 'tao_transfer', netuid: null }), 50)).toBe(false);
+    // A small trade that moves 1% of a pool is a whale trade.
+    expect(isWhaleTrade(txRecord(1, 1, { tao: 3, poolPct: 0.0102 }), 50)).toBe(true);
+  });
+});
+
 describe('isTapeTrade', () => {
   it('keeps whale-sized or pool-moving alpha trades only', () => {
     expect(isTapeTrade(txRecord(1, 1, { tao: 60 }), 50)).toBe(true);
@@ -129,6 +142,33 @@ describe('ownerActionText', () => {
     ).toBe(`moved 10.00${NB}α (τ0.50) to SN5`);
     expect(ownerActionText(txRecord(1, 1, { kind: 'root_stake', side: 'buy', netuid: 0, alpha: null, tao: 10 }), 'τ')).toBe('staked τ10.00');
     expect(ownerActionText(txRecord(1, 1, { kind: 'burn', side: 'neutral', alpha: 5, tao: 0.25 }), 'α')).toBe(`burned 5.00${NB}α (τ0.25)`);
+  });
+});
+
+describe('partialSince', () => {
+  const ref = { block: 1_000_000, ts: 1_800_000_000_000 };
+  const HOUR = 3_600_000;
+
+  it('is the coverage start when the index misses part of the window', () => {
+    // Registered 30 days ago; the index starts 3 h ago.
+    const indexStart = ref.ts - 3 * HOUR;
+    expect(partialSince({ indexedFrom: indexStart }, ref.block - 30 * 7200, ref)).toBe(indexStart);
+    expect(partialSince({ indexedFrom: null }, ref.block - 30 * 7200, ref)).toBeNull();
+  });
+
+  it('treats a subnet younger than the window as complete from its registration', () => {
+    const registeredAt = ref.block - 600; // 2 h ago
+    const born = bornAtOf(registeredAt, ref);
+    expect(born).toBe(ref.ts - 2 * HOUR);
+    expect(partialSince({ indexedFrom: born }, registeredAt, ref)).toBeNull();
+    // The server's reference block may differ a little from ours.
+    expect(partialSince({ indexedFrom: born + 60_000 }, registeredAt, ref)).toBeNull();
+    // Indexed only from later than the registration: partial.
+    expect(partialSince({ indexedFrom: born + HOUR }, registeredAt, ref)).toBe(born + HOUR);
+  });
+
+  it('counts as partial without a reference block', () => {
+    expect(partialSince({ indexedFrom: 5 }, 1, null)).toBe(5);
   });
 });
 
@@ -170,6 +210,16 @@ describe('watchlistTotals', () => {
     expect(t.taoPerDay).toBe(108);
     // a was 800 a day ago; b has no history and counts as unchanged: 1500 / 1300 − 1.
     expect(t.change24h).toBeCloseTo(1500 / 1300 - 1, 10);
+  });
+
+  it('marks indexed buys and sells as partial when a watched window is partly indexed', () => {
+    expect(watchlistTotals(map, watch, null).partialSince24h).toBeNull();
+    const ref = { block: 1_000_000, ts: 1_800_000_000_000 };
+    const old = summary(3, { registeredAt: 1, windows: { '24h': { buyTao: 5, sellTao: 1, indexedFrom: ref.ts - 3_600_000 } } });
+    const young = summary(4, { registeredAt: ref.block - 300, windows: { '24h': { buyTao: 5, sellTao: 1, indexedFrom: ref.ts - 3_600_000 } } });
+    const w = [{ netuid: 3, note: '', largeTxTao: null }];
+    expect(watchlistTotals(new Map([[3, old]]), w, null, ref).partialSince24h).toBe(ref.ts - 3_600_000);
+    expect(watchlistTotals(new Map([[3, young]]), [{ netuid: 3, note: '', largeTxTao: null }], null, ref).partialSince24h).toBeNull();
   });
 
   it('uses live prices for the current cap', () => {

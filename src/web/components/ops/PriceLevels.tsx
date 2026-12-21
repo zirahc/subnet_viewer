@@ -11,7 +11,7 @@ import { SubnetChip } from '../SubnetChip';
 import { Badge, Button, Card, EmptyState, Field, IconButton, Input, Segmented, Toggle } from '../ui';
 import css from './Alerts.module.css';
 import { FieldGroup } from './FieldGroup';
-import { alreadyPast, levelDistance, newRuleId } from './rules';
+import { alreadyPast, decimalText, levelDistance, newRuleId, parseLevelPrice } from './rules';
 
 const EMPTY: readonly PriceLevelRule[] = [];
 
@@ -77,7 +77,7 @@ function LevelRow({ rule, editing, onEdit }: { rule: PriceLevelRule; editing: bo
 function LevelForm({ editing, onDone }: { editing: PriceLevelRule | null; onDone: () => void }) {
   const [netuidText, setNetuidText] = useState(editing ? String(editing.netuid) : '');
   const [direction, setDirection] = useState<Direction>(editing?.direction ?? 'above');
-  const [priceText, setPriceText] = useState(editing ? String(editing.price) : '');
+  const [priceText, setPriceText] = useState(editing ? decimalText(editing.price) : '');
   const [once, setOnce] = useState(editing?.once ?? false);
   const [busy, setBusy] = useState(false);
   const [tried, setTried] = useState(false);
@@ -91,8 +91,9 @@ function LevelForm({ editing, onDone }: { editing: PriceLevelRule | null; onDone
   const netuid = /^\s*(?:sn)?\s*\d{1,5}\s*$/i.test(netuidText) ? Number(netuidText.replace(/\D/g, '')) : null;
   const subnet = useSubnet(netuid);
   const live = useLivePrice(subnet ? netuid : null);
-  const price = Number(priceText.trim().replace(/,/g, ''));
-  const priceOk = priceText.trim() !== '' && Number.isFinite(price) && price > 0;
+  // Same limits as the server, so a level is never added and then rolled back by a refused save.
+  const parsed = parseLevelPrice(priceText);
+  const price = 'value' in parsed ? parsed.value : null;
 
   let netError: string | null = null;
   if (netuidText.trim() !== '' || tried) {
@@ -100,13 +101,13 @@ function LevelForm({ editing, onDone }: { editing: PriceLevelRule | null; onDone
     else if (netuid === ROOT_NETUID) netError = 'Root has a fixed price of 1.';
     else if (!subnet) netError = `SN${netuid} does not exist.`;
   }
-  const priceError = (priceText.trim() !== '' || tried) && !priceOk ? 'Enter a price above 0 (TAO per alpha).' : null;
-  const past = priceOk && alreadyPast({ direction, price }, live);
+  const priceError = (priceText.trim() !== '' || tried) && 'error' in parsed ? parsed.error : null;
+  const past = price !== null && alreadyPast({ direction, price }, live);
 
   const submit = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
     e.preventDefault();
     setTried(true);
-    if (netuid === null || netError !== null || !priceOk) return;
+    if (netuid === null || netError !== null || price === null) return;
     setBusy(true);
     const ok = await saveLevels((levels) =>
       editing

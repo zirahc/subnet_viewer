@@ -9,7 +9,7 @@ import type { TxRecord } from '../../../shared/types';
 import { api, errorMessage, isAbortError } from '../../lib/api';
 import { useSubnetTxs } from '../../lib/hooks';
 import { useStore } from '../../lib/store';
-import { filterQuery, mergeFeed } from './txFeed';
+import { absorbLive, filterQuery, mergeFeed } from './txFeed';
 import type { FeedFilter } from './txFeed';
 
 const PAGE_SIZE = 100;
@@ -75,6 +75,15 @@ export function useTxFeed(netuid: number, filter: FeedFilter, showPending: boole
   }, [conn, loaded]);
 
   useEffect(() => () => moreCtrl.current?.abort(), []);
+
+  // The live ring is bounded: keep its final rows in the pages so a long session loses none.
+  useEffect(() => {
+    setLoaded((cur) => {
+      if (cur === null) return cur;
+      const pages = absorbLive(cur.pages, live.txs, netuid, cur.filter, cur.next !== null);
+      return pages === cur.pages ? cur : { ...cur, pages };
+    });
+  }, [live.txs, netuid]);
 
   const loadMore = useCallback(() => {
     if (loaded === null || loaded.next === null || (more !== null && more.error === null)) return;

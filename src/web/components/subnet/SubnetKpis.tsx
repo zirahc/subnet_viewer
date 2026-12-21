@@ -5,23 +5,25 @@
  */
 import type { NetworkInfo, SubnetDetail, SubnetSummary } from '../../../shared/types';
 import { ALPHA_MAX_SUPPLY, ROOT_NETUID } from '../../../shared/types';
-import { DASH, fmtAlpha, fmtCompact, fmtNum, fmtPct, fmtTao, isFiniteNum } from '../../lib/format';
+import { DASH, fmtAlpha, fmtClock, fmtCompact, fmtNum, fmtPct, fmtTao, isFiniteNum } from '../../lib/format';
 import { useMoney } from '../../lib/hooks';
 import { useStore } from '../../lib/store';
 import type { AppState } from '../../lib/store';
 import { IconAlertTriangle, IconCheckCircle } from '../icons';
 import { SignedValue } from '../market/bits';
 import type { LiveView } from '../market/metrics';
+import { partialSince } from '../market/metrics';
 import { StatTile } from '../ui';
 import { ratio } from './model';
 import css from './Subnet.module.css';
 
 const selectNetwork = (s: AppState): NetworkInfo | null => s.network;
 
-function tradesText(buys: number | null, sells: number | null): string | undefined {
+/** "123 indexed trades", with "since 20:44" when the index covers only part of the window. */
+function tradesText(buys: number | null, sells: number | null, since: number | null = null): string | undefined {
   if (buys === null && sells === null) return undefined;
   const n = (buys ?? 0) + (sells ?? 0);
-  return `${fmtCompact(n)} indexed ${n === 1 ? 'trade' : 'trades'}`;
+  return `${fmtCompact(n)} indexed ${n === 1 ? 'trade' : 'trades'}${since === null ? '' : ` since ${fmtClock(since)}`}`;
 }
 
 export function SubnetKpis({ summary, view, detail }: { summary: SubnetSummary; view: LiveView; detail: SubnetDetail | undefined }) {
@@ -30,6 +32,7 @@ export function SubnetKpis({ summary, view, detail }: { summary: SubnetSummary; 
 
 function PoolKpis({ summary: s, view }: { summary: SubnetSummary; view: LiveView }) {
   const money = useMoney();
+  const network = useStore(selectNetwork);
   const symbol = s.symbol.trim() || 'α';
   const w24 = s.windows['24h'];
   const w7d = s.windows['7d'];
@@ -55,8 +58,8 @@ function PoolKpis({ summary: s, view }: { summary: SubnetSummary; view: LiveView
       <StatTile
         label="Volume 24h"
         value={money(w24.volumeTao, { compact: true })}
-        hint={tradesText(w24.buys, w24.sells)}
-        info="All pool swaps over 24 hours in TAO, both directions, including the protocol's chain buys."
+        hint={tradesText(w24.buys, w24.sells, partialSince(w24, s.registeredAt, network))}
+        info="All pool swaps over 24 hours in TAO, both directions, including the protocol's chain buys (chain counters). The trade count comes from the transaction index, which may cover less of the window."
       />
       <StatTile
         label="Net flow 24h"

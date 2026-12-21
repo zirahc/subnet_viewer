@@ -3,7 +3,22 @@ import type { AlertRecord, AlertSettings, AppConfig, StakePosition, SubnetSummar
 import { ALERT_KIND_LABELS, DEFAULT_ALERT_FILTER, markRead, matchesAlert, mergeHistory, txBlock } from './alertsModel';
 import { configJson, parseConfigFile } from './configFile';
 import { exitTotal, exposureBars, positionRows, sortPositions } from './portfolio';
-import { adjustedFields, alreadyPast, applyTexts, draftOf, levelDistance, numText, parseNum, sameJson, textsOf, writeNum } from './rules';
+import {
+  adjustedFields,
+  alreadyPast,
+  applyTexts,
+  decimalText,
+  draftOf,
+  levelDistance,
+  MAX_LEVEL_PRICE,
+  numText,
+  parseDecimal,
+  parseLevelPrice,
+  parseNum,
+  sameJson,
+  textsOf,
+  writeNum,
+} from './rules';
 import { normalizeLabel, ownerGroups, ownerLabel, patchWallet, trackWallets, untrackWallet } from './walletOps';
 
 const A = '5FRYKhbmfXPDoHdUUDMx27E3HuMvAzwjzFMMq3rNurUhAyS9';
@@ -58,7 +73,13 @@ describe('wallet edits', () => {
 
   it('normalizes labels', () => {
     expect(normalizeLabel('  a \t b\n')).toBe('a b');
-    expect([...normalizeLabel('🙂'.repeat(70))]).toHaveLength(64);
+    expect(normalizeLabel('a\u0001b\u007f')).toBe('a b');
+    // The server counts UTF-16 code units (an emoji is two) and cuts there, so labels must fit in those.
+    expect(normalizeLabel('🙂'.repeat(70))).toBe('🙂'.repeat(32));
+    // An emoji that would straddle the limit is left out whole, never cut in half.
+    expect(normalizeLabel(`a${'🙂'.repeat(40)}`)).toBe(`a${'🙂'.repeat(31)}`);
+    expect(normalizeLabel('x'.repeat(63) + ' 🙂')).toBe('x'.repeat(63));
+    expect(normalizeLabel('ab\ud83d')).toBe('ab');
   });
 
   it('groups watched subnets by owner', () => {
@@ -83,7 +104,31 @@ describe('portfolio', () => {
     expect(rows[0].haircut).toBeCloseTo(0.1);
     expect(rows[1]).toMatchObject({ exit: null, haircut: null });
     expect(rows[2]).toMatchObject({ exit: 30, haircut: 0 });
-    expect(exitTotal(rows, 50)).toEqual({ exitTao: 50 + 90 + 50 + 30 + 18, approximate: true });
+    // No server exit: the positions' quotes; reserved TAO is not sold, so it is out of the base.
+    const sum = 50 + 90 + 50 + 30 + 18;
+    const t = exitTotal(rows, { freeTao: 50, reservedTao: 2, totalValueTao: 252 });
+    expect(t).toMatchObject({ exitTao: sum, approximate: true, lockedValueTao: 0 });
+    expect(t.haircut).toBeCloseTo(1 - sum / 250, 10);
+  });
+
+  it("uses the server's account exit and keeps locked alpha out of it", () => {
+    const rows = positionRows([position(64, 100, { exitTao: 40, sellableAlpha: 500, alpha: 1000 })], 150);
+    // Half the alpha is locked: the haircut compares the exit with the sellable half.
+    expect(rows[0].haircut).toBeCloseTo(1 - 40 / 50, 10);
+    const t = exitTotal(rows, {
+      freeTao: 50,
+      reservedTao: 0,
+      totalValueTao: 150,
+      exitTao: 40,
+      exitApproximate: false,
+      exits: [{ netuid: 64, alpha: 1000, lockedAlpha: 400, collateralAlpha: 100, sellableAlpha: 500, valueTao: 100, exitTao: 40 }],
+    });
+    expect(t.exitTao).toBe(90);
+    expect(t.approximate).toBe(false);
+    expect(t.lockedValueTao).toBeCloseTo(50, 10);
+    // τ50 of the τ150 is locked; selling the other τ100 (50 free + 50 of alpha) returns 90: τ10 lost.
+    expect(t.haircut).toBeCloseTo(10 / 100, 10);
+    expect(exitTotal(rows, { freeTao: 0, reservedTao: 0, totalValueTao: 100, exitTao: 95, exitApproximate: true, exits: [] }).approximate).toBe(true);
   });
 
   it('sorts with missing values last', () => {
@@ -150,6 +195,39 @@ describe('rules', () => {
     expect(parseNum('priceMove.pct', '0')).toHaveProperty('error');
     expect(parseNum('owner.minTao', 'abc')).toHaveProperty('error');
     expect(parseNum('owner.minTao', '')).toHaveProperty('error');
+    expect(parseNum('whaleTao', '1 000')).toEqual({ value: 1000 });
+    expect(parseNum('whaleTao', '0x10')).toHaveProperty('error');
+    expect(parseNum('whaleTao', '1e2')).toHaveProperty('error');
+    // The server keeps liquidity drops of 1–100 %.
+    expect(parseNum('liquidity.pct', '0.5')).toHaveProperty('error');
+    expect(parseNum('liquidity.pct', '1')).toEqual({ value: 1 });
+    expect(numText('whaleTao', 1.5e-7)).toBe('0.00000015');
+  });
+
+  it('reads plain decimals only', () => {
+    expect(parseDecimal('12.5')).toBe(12.5);
+    expect(parseDecimal(' 1,250.5 ')).toBe(1250.5);
+    expect(parseDecimal('1 250 000')).toBe(1250000);
+    expect(parseDecimal('1_000')).toBe(1000);
+    expect(parseDecimal('.5')).toBe(0.5);
+    expect(parseDecimal('2.')).toBe(2);
+    expect(parseDecimal('+4')).toBe(4);
+    expect(parseDecimal('-3')).toBe(-3);
+    expect(parseDecimal('\u22123')).toBe(-3);
+    for (const bad of ['', '.', '-', 'abc', '0x10', '1e2', '1E-3', 'Infinity', 'NaN', '0,5', '1,25', '12,3456', '12 5', '1.2.3', '1,000.5,0', '5%']) {
+      expect(parseDecimal(bad), bad).toBeNull();
+    }
+  });
+
+  it('writes numbers without exponents', () => {
+    expect(decimalText(12.5)).toBe('12.5');
+    expect(decimalText(0.001)).toBe('0.001');
+    expect(decimalText(1e-7)).toBe('0.0000001');
+    expect(decimalText(1.5e-7)).toBe('0.00000015');
+    expect(decimalText(-2.5e-8)).toBe('-0.000000025');
+    expect(decimalText(1e21)).toBe('1000000000000000000000');
+    expect(decimalText(1.25e22)).toBe('12500000000000000000000');
+    for (const n of [1e-7, 1.5e-7, 0.001, 12.5, 1e21]) expect(parseDecimal(decimalText(n))).toBe(n);
   });
 
   it('applies all inputs or reports every error', () => {
@@ -180,6 +258,16 @@ describe('rules', () => {
     expect(alreadyPast({ direction: 'above', price: 0.06 }, 0.05)).toBe(false);
     expect(alreadyPast({ direction: 'below', price: 0.06 }, 0.05)).toBe(true);
     expect(alreadyPast({ direction: 'below', price: 0.06 }, null)).toBe(false);
+  });
+
+  it('checks price level prices against the server limits', () => {
+    expect(parseLevelPrice('0.05')).toEqual({ value: 0.05 });
+    expect(parseLevelPrice('1,000,000')).toEqual({ value: MAX_LEVEL_PRICE });
+    expect(parseLevelPrice('')).toHaveProperty('error');
+    expect(parseLevelPrice('0')).toHaveProperty('error');
+    expect(parseLevelPrice('-0.05')).toHaveProperty('error');
+    expect(parseLevelPrice('5e-2')).toHaveProperty('error');
+    expect(parseLevelPrice('1000000.5')).toEqual({ error: 'At most 1,000,000 τ per α.' });
   });
 });
 

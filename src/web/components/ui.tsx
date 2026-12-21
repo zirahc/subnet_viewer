@@ -6,7 +6,7 @@ import { cloneElement, isValidElement, useEffect, useId, useLayoutEffect, useRef
 import type { ComponentProps, KeyboardEvent as ReactKeyboardEvent, ReactElement, ReactNode, RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { fmtClock, fmtPct, fmtTimestamp, isFiniteNum, timeAgo } from '../lib/format';
-import { useChainNow, useChangeFlash } from '../lib/hooks';
+import { useChainNow, useChangeFlash, useDismiss, useOverflowEdges, useRevealActive } from '../lib/hooks';
 import type { ToastTone } from '../lib/notify';
 import { usePrefs } from '../lib/prefs';
 import { IconAlertOctagon, IconAlertTriangle, IconCheckCircle, IconChevronDown, IconInfo, IconPending, IconX } from './icons';
@@ -337,8 +337,13 @@ export function Tabs<T extends string>({
   className?: string;
 }) {
   const refs = useRef<Array<HTMLButtonElement | null>>([]);
+  const list = useRef<HTMLDivElement>(null);
+  // A row wider than the screen fades at the clipped side and keeps the current tab in view.
+  const ids = items.map((t) => t.id).join(' ');
+  useOverflowEdges(list, ids);
+  useRevealActive(list, '[aria-selected="true"]', `${value} ${ids}`);
   return (
-    <div role="tablist" aria-label={ariaLabel} className={cx('tabs', className)}>
+    <div ref={list} role="tablist" aria-label={ariaLabel} className={cx('tabs', className)}>
       {items.map((t, i) => {
         const selected = t.id === value;
         return (
@@ -597,13 +602,7 @@ export function StatTile({ label, value, delta, deltaLabel, trend, hint, flashVa
     <div className={cx('stat', className)}>
       <div className="stat-label">
         <span>{label}</span>
-        {info && (
-          <Tooltip content={info}>
-            <span className="stat-info" tabIndex={0} role="img" aria-label={info}>
-              <IconInfo size={12} />
-            </span>
-          </Tooltip>
-        )}
+        {info && <InfoTip content={info} name={typeof label === 'string' ? `About ${label}` : undefined} />}
       </div>
       <div className="stat-value">{flashValue !== undefined ? <Flash value={flashValue}>{value}</Flash> : value}</div>
       {(delta !== undefined || hint) && (
@@ -614,6 +613,25 @@ export function StatTile({ label, value, delta, deltaLabel, trend, hint, flashVa
       )}
       {trend && <div className="stat-trend">{trend}</div>}
     </div>
+  );
+}
+
+/**
+ * An (i) button with an explanation: hover or keyboard focus shows it, a tap
+ * opens and closes it on touch screens (an outside tap or Escape closes it).
+ * Screen readers get the text as the button's description at all times.
+ */
+export function InfoTip({ content, name = 'More information', size = 12 }: { content: string; name?: string; size?: number }) {
+  const descId = useId();
+  return (
+    <Tooltip content={content} tap describe={false}>
+      <button type="button" className="stat-info" aria-label={name} aria-describedby={descId}>
+        <IconInfo size={size} />
+        <span id={descId} hidden>
+          {content}
+        </span>
+      </button>
+    </Tooltip>
   );
 }
 
@@ -808,12 +826,19 @@ export interface TooltipProps {
   /** Link the bubble with aria-describedby (off when it repeats the accessible name). */
   describe?: boolean;
   disabled?: boolean;
+  /**
+   * Touch screens: a tap on the trigger opens and closes the bubble, and a tap
+   * elsewhere or Escape closes it (for explanations, e.g. info icons). Off for
+   * tooltips on buttons, where a tap is the button's own action.
+   */
+  tap?: boolean;
 }
 
-/** Hover (mouse/pen) and keyboard-focus tooltip; Escape or scrolling hides it. */
-export function Tooltip({ content, children, placement = 'top', delayMs = 350, describe = true, disabled = false }: TooltipProps) {
+/** Hover (mouse/pen) and keyboard-focus tooltip, plus tap on touch screens with `tap`; Escape or scrolling hides it. */
+export function Tooltip({ content, children, placement = 'top', delayMs = 350, describe = true, disabled = false, tap = false }: TooltipProps) {
   const [anchor, setAnchor] = useState<AnchorRect | null>(null);
   const [host, setHost] = useState<Element | null>(null);
+  const [tapped, setTapped] = useState(false);
   const wrap = useRef<HTMLSpanElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const id = useId();
@@ -821,7 +846,9 @@ export function Tooltip({ content, children, placement = 'top', delayMs = 350, d
   const hide = (): void => {
     clearTimeout(timer.current);
     setAnchor(null);
+    setTapped(false);
   };
+  useDismiss(wrap, hide, tapped);
   const show = (delay: number): void => {
     clearTimeout(timer.current);
     timer.current = setTimeout(() => {
@@ -861,7 +888,19 @@ export function Tooltip({ content, children, placement = 'top', delayMs = 350, d
       onPointerEnter={(e) => {
         if (e.pointerType !== 'touch') show(delayMs);
       }}
-      onPointerLeave={hide}
+      onPointerLeave={(e) => {
+        // A finger "leaves" as it lifts: a tapped bubble stays until the next tap.
+        if (e.pointerType !== 'touch') hide();
+      }}
+      onPointerUp={(e) => {
+        if (!tap || e.pointerType !== 'touch') return;
+        if (anchor) {
+          hide();
+        } else {
+          show(0);
+          setTapped(true);
+        }
+      }}
       onFocus={(e) => {
         if (e.target instanceof Element && e.target.matches(':focus-visible')) show(0);
       }}

@@ -2,10 +2,10 @@ import type { ApiPromise } from '@polkadot/api';
 import type { BTreeMap, bool, Bytes, Compact, Option, Struct, u16, u64, u128, Vec } from '@polkadot/types';
 import type { AccountId32 } from '@polkadot/types/interfaces';
 import type { Codec } from '@polkadot/types/types';
-import type { AccountDetail, AccountIdentity, StakePosition, SubnetDetail, ValidatorInfo } from '../../shared/types.js';
+import type { AccountDetail, AccountIdentity, StakePosition, SubnetDetail, SubnetExit, ValidatorInfo } from '../../shared/types.js';
 import { ROOT_NETUID } from '../../shared/types.js';
 import { createLogger, errMsg } from '../log.js';
-import { bytesToStr, rao, u64Parts } from './codec.js';
+import { bytesToStr, cleanChainText, rao, u64Parts } from './codec.js';
 import { quoteOffline, type PoolState } from './quote.js';
 import { fetchPrices } from './snapshot.js';
 
@@ -99,44 +99,99 @@ export interface SubnetLock {
   hotkey: string | null;
 }
 
+/** getStakeAvailabilityForColdkeys of one coldkey on one subnet (alpha, summed over its hotkeys). */
+export interface SubnetAvailability {
+  total: number;
+  locked: number;
+  /** total - locked - miner collateral. */
+  available: number;
+}
+
 export interface PositionInputs {
   positions: readonly RawPosition[];
   /** TAO per alpha; root is always 1. */
   price: (netuid: number) => number | null;
   pool: (netuid: number) => PoolState | null;
   locks: ReadonlyMap<number, SubnetLock>;
+  /** Per-subnet availability; collateral is what it holds back besides the lock. Missing: no collateral. */
+  availability?: ReadonlyMap<number, SubnetAvailability> | null;
   hotkeyNames: ReadonlyMap<string, string | null>;
 }
 
+export interface Portfolio {
+  /** Largest first. */
+  positions: StakePosition[];
+  /** One per subnet held, largest first. */
+  exits: SubnetExit[];
+  /** Sum of the subnet exits (TAO); spot value of the sellable alpha where the pool is unknown. */
+  exitTao: number;
+  /** Some subnet had no pool to quote against. */
+  exitApproximate: boolean;
+}
+
+const ROOT_POOL: PoolState = { netuid: ROOT_NETUID, taoIn: 0, alphaIn: 0, quoteWeight: 0.5, feeRate: 0 };
+
 /**
- * Positions valued at spot, largest first. `exitTao` is an offline sell quote of the
- * whole position against the current pool. A subnet's lock is reported on the
- * position whose hotkey holds it (else the largest one there), capped at its alpha.
+ * Positions valued at spot, and what exiting them returns. Selling moves the pool
+ * price, so every subnet is quoted once (offline, against the current pool) for all
+ * the coldkey can sell there: its alpha less the lock and miner collateral (from the
+ * availability). Positions get pro-rata shares of that sale by their sellable alpha.
+ * A subnet's lock sits on the position whose hotkey holds it (else the largest one
+ * there), capped at its alpha; collateral and any lock beyond the holder's alpha are
+ * spread over the unlocked alpha.
  */
-export function buildPositions(input: PositionInputs): StakePosition[] {
-  const kept = input.positions.filter((p) => p.alpha >= DUST_ALPHA);
-  const lockHolder = new Map<number, RawPosition>();
-  for (const [netuid, lock] of input.locks) {
-    if (!(lock.locked > 0)) continue;
-    const onSubnet = kept.filter((p) => p.netuid === netuid);
-    const holder = onSubnet.find((p) => p.hotkey === lock.hotkey) ?? onSubnet.sort((a, b) => b.alpha - a.alpha)[0];
-    if (holder) lockHolder.set(netuid, holder);
+export function buildPortfolio(input: PositionInputs): Portfolio {
+  const bySubnet = new Map<number, RawPosition[]>();
+  for (const p of input.positions) {
+    if (!(p.alpha >= DUST_ALPHA)) continue;
+    const list = bySubnet.get(p.netuid);
+    if (list) list.push(p);
+    else bySubnet.set(p.netuid, [p]);
   }
-  const out = kept.map((p): StakePosition => {
-    const price = p.netuid === ROOT_NETUID ? 1 : (input.price(p.netuid) ?? 0);
-    const pool = p.netuid === ROOT_NETUID ? { netuid: ROOT_NETUID, taoIn: 0, alphaIn: 0, quoteWeight: 0.5, feeRate: 0 } : input.pool(p.netuid);
-    const lock = input.locks.get(p.netuid);
-    return {
-      netuid: p.netuid,
-      hotkey: p.hotkey,
-      hotkeyName: input.hotkeyNames.get(p.hotkey) ?? null,
-      alpha: p.alpha,
-      valueTao: p.alpha * price,
-      exitTao: pool ? quoteOffline({ ...pool, netuid: p.netuid }, 'sell', p.alpha).amountOut : null,
-      lockedAlpha: lock && lockHolder.get(p.netuid) === p ? Math.min(lock.locked, p.alpha) : null,
-    };
-  });
-  return out.sort((a, b) => b.valueTao - a.valueTao || a.netuid - b.netuid);
+  const positions: StakePosition[] = [];
+  const exits: SubnetExit[] = [];
+  let exitTao = 0;
+  let exitApproximate = false;
+  for (const [netuid, held] of bySubnet) {
+    const isRoot = netuid === ROOT_NETUID;
+    const price = isRoot ? 1 : (input.price(netuid) ?? 0);
+    const pool = isRoot ? ROOT_POOL : input.pool(netuid);
+    const alpha = held.reduce((sum, p) => sum + p.alpha, 0);
+    const lock = input.locks.get(netuid);
+    const locked = lock && lock.locked > 0 ? lock.locked : 0;
+    const a = input.availability?.get(netuid);
+    const collateral = a ? Math.max(0, a.total - a.locked - a.available) : 0;
+    const sellable = Math.max(0, alpha - locked - collateral);
+    const holder = locked > 0 ? (held.find((p) => p.hotkey === lock?.hotkey) ?? [...held].sort((x, y) => y.alpha - x.alpha)[0]) : undefined;
+    const lockedOn = (p: RawPosition): number => (p === holder ? Math.min(locked, p.alpha) : 0);
+    const unlocked = alpha - (holder ? lockedOn(holder) : 0);
+    const exit = pool ? (sellable > 0 ? quoteOffline({ ...pool, netuid }, 'sell', sellable).amountOut : 0) : null;
+    if (exit === null) exitApproximate = true;
+    exitTao += exit ?? sellable * price;
+    exits.push({ netuid, alpha, lockedAlpha: locked, collateralAlpha: collateral, sellableAlpha: sellable, valueTao: alpha * price, exitTao: exit });
+    for (const p of held) {
+      const share = unlocked > 0 ? (p.alpha - lockedOn(p)) / unlocked : 0;
+      const sellableAlpha = sellable * share;
+      positions.push({
+        netuid,
+        hotkey: p.hotkey,
+        hotkeyName: input.hotkeyNames.get(p.hotkey) ?? null,
+        alpha: p.alpha,
+        valueTao: p.alpha * price,
+        exitTao: exit === null ? null : exit * share,
+        lockedAlpha: p === holder ? lockedOn(p) : null,
+        sellableAlpha,
+      });
+    }
+  }
+  positions.sort((x, y) => y.valueTao - x.valueTao || x.netuid - y.netuid);
+  exits.sort((x, y) => y.valueTao - x.valueTao || x.netuid - y.netuid);
+  return { positions, exits, exitTao, exitApproximate };
+}
+
+/** The positions of `buildPortfolio`. */
+export function buildPositions(input: PositionInputs): StakePosition[] {
+  return buildPortfolio(input).positions;
 }
 
 export interface RawNeuron {
@@ -169,8 +224,8 @@ export function topValidators(neurons: readonly RawNeuron[], limit: number): Val
 }
 
 function cleanText(s: string): string | null {
-  // identities are free-form bytes: drop control characters and padding
-  const t = s.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  // identities are free-form bytes that anyone can set: see cleanChainText
+  const t = cleanChainText(s, 1024);
   return t === '' ? null : t;
 }
 
@@ -304,14 +359,16 @@ async function fetchHotkeyNames(api: ApiPromise, hotkeys: readonly string[]): Pr
 }
 
 /** Per-subnet stake availability of one coldkey (all subnets when `netuids` is null); null when the API is missing. */
-async function fetchAvailability(api: ApiPromise, coldkey: string, netuids: number[] | null): Promise<Map<number, { total: number; locked: number }> | null> {
+async function fetchAvailability(api: ApiPromise, coldkey: string, netuids: number[] | null): Promise<Map<number, SubnetAvailability> | null> {
   const call = api.call.stakeInfoRuntimeApi?.getStakeAvailabilityForColdkeys;
   if (!call) return null;
   const result = await call<AvailabilityMap>([coldkey], netuids);
-  const out = new Map<number, { total: number; locked: number }>();
+  const out = new Map<number, SubnetAvailability>();
   for (const [ck, perSubnet] of result) {
     if (ck.toString() !== coldkey) continue;
-    for (const [netuid, s] of perSubnet) out.set(netuid.toNumber(), { total: rao(s.total.toBigInt()), locked: rao(s.locked.toBigInt()) });
+    for (const [netuid, s] of perSubnet) {
+      out.set(netuid.toNumber(), { total: rao(s.total.toBigInt()), locked: rao(s.locked.toBigInt()), available: rao(s.available.toBigInt()) });
+    }
   }
   return out;
 }
@@ -335,8 +392,9 @@ export interface MarketPrices {
 
 /**
  * Balances and stake positions of `address`, valued with the market's spot prices
- * (read from the chain when the market has none yet). Locks come from
- * getStakeAvailabilityForColdkeys, which rolls decaying locks forward.
+ * (read from the chain when the market has none yet), and their exit value (see
+ * buildPortfolio). Locks and collateral come from getStakeAvailabilityForColdkeys,
+ * which rolls decaying locks forward.
  */
 export async function fetchAccount(api: ApiPromise, address: string, market: MarketPrices): Promise<Omit<AccountDetail, 'activity' | 'ownerOf'>> {
   const stakeInfo = api.call.stakeInfoRuntimeApi?.getStakeInfoForColdkey;
@@ -361,11 +419,12 @@ export async function fetchAccount(api: ApiPromise, address: string, market: Mar
   ]);
   for (const [netuid, lock] of locks) lock.hotkey = lockHotkeys.get(netuid) ?? null;
 
-  const positions = buildPositions({
+  const { positions, exits, exitTao, exitApproximate } = buildPortfolio({
     positions: raw,
     price: (n) => market.price(n) ?? chainPrices?.get(n) ?? null,
     pool: (n) => market.pool(n),
     locks,
+    availability,
     hotkeyNames,
   });
   const freeTao = rao(account.data.free.toBigInt());
@@ -380,6 +439,9 @@ export async function fetchAccount(api: ApiPromise, address: string, market: Mar
     totalValueTao: freeTao + reservedTao + stakedValueTao,
     positions,
     fetchedAt: Date.now(),
+    exitTao,
+    exits,
+    exitApproximate,
   };
 }
 

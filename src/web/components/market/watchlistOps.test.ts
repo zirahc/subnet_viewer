@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { WatchItem } from '../../../shared/types';
 import { summary } from './fixtures';
-import { dropIndex, moveItem, parseThreshold, patchItem, quickAddPicks, restoreItem, sortWatchItems } from './watchlistOps';
+import { dropIndex, MIN_THRESHOLD_TAO, moveItem, parseThreshold, patchItem, quickAddPicks, restoreItem, sortWatchItems } from './watchlistOps';
 
 const item = (netuid: number, note = ''): WatchItem => ({ netuid, note, largeTxTao: null });
 
@@ -54,12 +54,21 @@ describe('parseThreshold', () => {
     expect(parseThreshold('')).toEqual({ value: null });
     expect(parseThreshold(' 40 ')).toEqual({ value: 40 });
     expect(parseThreshold('τ1,250.5')).toEqual({ value: 1250.5 });
+    expect(parseThreshold('τ 1 250.5')).toEqual({ value: 1250.5 });
+    expect(parseThreshold('0.001')).toEqual({ value: MIN_THRESHOLD_TAO });
+    expect(parseThreshold('1,000,000')).toEqual({ value: 1_000_000 });
   });
   it('rejects zero, negatives, junk and huge values', () => {
     expect(parseThreshold('0')).toHaveProperty('error');
     expect(parseThreshold('-5')).toHaveProperty('error');
     expect(parseThreshold('abc')).toHaveProperty('error');
     expect(parseThreshold('5000000')).toHaveProperty('error');
+  });
+  it('rejects amounts below the server minimum instead of letting the server raise them', () => {
+    expect(parseThreshold('0.0001')).toEqual({ error: 'At least τ0.001.' });
+  });
+  it('reads plain decimals only', () => {
+    for (const bad of ['0x10', '1e2', 'Infinity', '0,5', '12 5']) expect(parseThreshold(bad), bad).toHaveProperty('error');
   });
 });
 

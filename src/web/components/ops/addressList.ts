@@ -12,7 +12,31 @@
 import type { TrackedWallet } from '../../../shared/types';
 import { addressProblemText, checkAddress } from './ss58';
 
+/**
+ * Longest wallet label the server keeps (LIMITS.labelChars). Like the
+ * server's cut and an input's maxLength, it counts UTF-16 code units, so an
+ * emoji takes two.
+ */
 export const MAX_LABEL_LENGTH = 64;
+
+/**
+ * Cuts text to at most `max` UTF-16 code units without splitting a surrogate
+ * pair: an emoji either fits whole or is left out (as is a stray first half
+ * at the end). Trailing spaces left by the cut are dropped. Keeping labels
+ * within the limit here means the server's own cut never applies, so it
+ * cannot leave half an emoji.
+ */
+export function clipText(text: string, max: number): string {
+  let end = Math.min(text.length, max);
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return end === text.length ? text : text.slice(0, end).trimEnd();
+}
+
+/** One line: control characters and runs of whitespace become single spaces. */
+export function oneLine(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+}
 
 /**
  * - new: will be added;
@@ -60,10 +84,9 @@ function cleanLabel(text: string): { label: string; shortened: boolean } {
   let label = text.replace(EDGE_SEPARATORS, '');
   const quoted = /^(["'])(.*)\1$/.exec(label);
   if (quoted) label = quoted[2];
-  label = label.replace(/\s+/g, ' ').trim();
-  const chars = [...label];
-  if (chars.length <= MAX_LABEL_LENGTH) return { label, shortened: false };
-  return { label: chars.slice(0, MAX_LABEL_LENGTH).join('').trimEnd(), shortened: true };
+  label = oneLine(label);
+  if (label.length <= MAX_LABEL_LENGTH) return { label, shortened: false };
+  return { label: clipText(label, MAX_LABEL_LENGTH), shortened: true };
 }
 
 /** Splits one text line into an address and a label. */
@@ -143,7 +166,7 @@ export function parseAddressList(text: string, existing: readonly TrackedWallet[
 
     const notes: string[] = [];
     if (parsed.prefix !== null) notes.push(`Converted from network prefix ${parsed.prefix}.`);
-    if (parsed.shortened) notes.push(`Label shortened to ${MAX_LABEL_LENGTH} characters.`);
+    if (parsed.shortened) notes.push(`Label shortened to fit the ${MAX_LABEL_LENGTH}-character limit.`);
 
     let status: ImportStatus;
     if (parsed.address === null) {

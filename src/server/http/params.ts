@@ -3,13 +3,14 @@ import type { TxKind, TxQuery, TxSide } from '../../shared/types.js';
 import { isValidAddress } from '../chain/codec.js';
 import { parseTxId } from '../db.js';
 
-/** An error with an HTTP status; its message is safe to show to the client. */
+/** An error with an HTTP status; its message is safe to show to the client. `headers` are set on the error response (e.g. Retry-After). */
 export class HttpError extends Error {
   override readonly name = 'HttpError';
 
   constructor(
     readonly status: number,
     message: string,
+    readonly headers: Readonly<Record<string, string>> = {},
   ) {
     super(message);
   }
@@ -120,6 +121,8 @@ export function parseTxQuery(req: Request, limits: { max: number; default: numbe
   if (side !== undefined) q.side = parseEnum(side, 'side', SIDES);
   const minTao = queryParam(req, 'minTao');
   if (minTao !== undefined) q.minTao = parseNumberParam(minTao, 'minTao', { max: 1e9 });
+  const minPoolPct = queryParam(req, 'minPoolPct');
+  if (minPoolPct !== undefined) q.minPoolPct = parseNumberParam(minPoolPct, 'minPoolPct', { max: 1 });
   const ownerOnly = queryParam(req, 'ownerOnly');
   if (ownerOnly !== undefined) q.ownerOnly = parseBool(ownerOnly, 'ownerOnly');
   const before = queryParam(req, 'before');

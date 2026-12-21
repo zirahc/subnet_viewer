@@ -9,7 +9,7 @@ import type { SubnetSummary } from '../../../shared/types';
 import { ROOT_NETUID } from '../../../shared/types';
 import { fmtPrice } from '../../lib/format';
 import { useDebouncedValue, useSubnets, useWatchlist } from '../../lib/hooks';
-import { addToWatchlist, useLivePrice } from '../../lib/store';
+import { addToWatchlist, getState, selectRoom, useLivePrice } from '../../lib/store';
 import { IconAlertTriangle, IconCheckCircle, IconPlus, IconSearch } from '../icons';
 import { SubnetChip } from '../SubnetChip';
 import { Button, cx, Delta, Input } from '../ui';
@@ -71,8 +71,10 @@ export function AddSubnets({ onMessage }: { onMessage: (text: string) => void })
       finish(`SN${s.netuid} is already on your watchlist.`);
       return;
     }
+    // A full watchlist refuses the add with a toast that says why; the text stays as it is.
+    const fits = selectRoom(getState(), 'watchlist') >= 1;
     void addToWatchlist([s.netuid]);
-    finish(`Added SN${s.netuid}${s.name.trim() ? ` · ${s.name.trim()}` : ''} to the watchlist.`);
+    if (fits) finish(`Added SN${s.netuid}${s.name.trim() ? ` · ${s.name.trim()}` : ''} to the watchlist.`);
   };
 
   const submit = (): void => {
@@ -84,8 +86,9 @@ export function AddSubnets({ onMessage }: { onMessage: (text: string) => void })
     const final = parseNetuidInput(text, exists, isWatched);
     if (final.mode !== 'list') return;
     if (final.add.length > 0) {
+      const fits = final.add.length <= selectRoom(getState(), 'watchlist');
       void addToWatchlist(final.add);
-      finish(`Added ${describeNetuids(final.add)} to the watchlist.`, failedTokens(final.errors));
+      if (fits) finish(`Added ${describeNetuids(final.add)} to the watchlist.`, failedTokens(final.errors));
     } else if (final.errors.length > 0) {
       setSubmitted(true);
     } else if (final.watched.length > 0) {

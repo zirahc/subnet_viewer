@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { AlertSettings, AppConfig, SubnetSummary, TrackedWallet, TxRecord, WatchItem } from '../../shared/types.js';
-import { fmtAmount, fmtChange, priceMoveText, shortAddress, subnetLabel, txAlertText } from './alertFormat.js';
+import { fmtAmount, fmtChange, liquidityText, priceMoveText, shortAddress, subnetLabel, txAlertText, txExplorerLink } from './alertFormat.js';
 import {
+  MARKET_SEVERITY,
   diffSubnets,
   gateCrossings,
   gateSide,
@@ -9,9 +10,12 @@ import {
   levelKey,
   liquidityDrops,
   matchTx,
+  noticeSeverity,
   priceMoves,
   ruleContext,
   stepLevel,
+  subnetChangeSeverity,
+  txSeverity,
   type KnownSubnet,
   type RuleContext,
   type TxGroup,
@@ -122,9 +126,9 @@ describe('groupTxs', () => {
 });
 
 describe('matchTx: large trades', () => {
-  it('flags a trade above minTao on a watched subnet as a warning', () => {
+  it('flags a trade above minTao on a watched subnet (info below the whale size)', () => {
     const m = matchTx(group(tx({ tao: 30 })), ctx());
-    expect(m).toMatchObject({ kind: 'large_tx', severity: 'warning', push: defaults.largeTx.push, address: TRADER, large: true, whale: false, incoming: false });
+    expect(m).toMatchObject({ kind: 'large_tx', severity: 'info', push: defaults.largeTx.push, address: TRADER, large: true, whale: false, incoming: false });
   });
 
   it('ignores small trades', () => {
@@ -140,9 +144,9 @@ describe('matchTx: large trades', () => {
     expect(matchTx(group(tx({ tao: 5, poolPct: 0.006 })), c)).toBeNull();
   });
 
-  it('is critical for whales by size or by pool share', () => {
-    expect(matchTx(group(tx({ tao: defaults.whaleTao })), ctx())).toMatchObject({ severity: 'critical', whale: true });
-    expect(matchTx(group(tx({ tao: 5, poolPct: 0.02 })), ctx())).toMatchObject({ severity: 'critical', whale: true });
+  it('is a warning for whales by size or by pool share', () => {
+    expect(matchTx(group(tx({ tao: defaults.whaleTao })), ctx())).toMatchObject({ severity: 'warning', whale: true });
+    expect(matchTx(group(tx({ tao: 5, poolPct: 0.02 })), ctx())).toMatchObject({ severity: 'warning', whale: true });
   });
 
   it('respects the scope', () => {
@@ -177,8 +181,8 @@ describe('matchTx: owner', () => {
     expect(m).toMatchObject({ kind: 'owner', severity: 'critical', ownerExit: true, address: OWNER, push: defaults.owner.push });
   });
 
-  it('reports an owner buy as info', () => {
-    expect(matchTx(group(tx({ coldkey: OWNER, kind: 'buy', side: 'buy', tao: 2 })), ctx())).toMatchObject({ kind: 'owner', severity: 'info', ownerExit: false });
+  it('reports an owner buy as a warning', () => {
+    expect(matchTx(group(tx({ coldkey: OWNER, kind: 'buy', side: 'buy', tao: 2 })), ctx())).toMatchObject({ kind: 'owner', severity: 'warning', ownerExit: false });
   });
 
   it('treats a transfer of stake to another coldkey as an exit', () => {
@@ -192,9 +196,9 @@ describe('matchTx: owner', () => {
     expect(matchTx(group(tx({ coldkey: OWNER, tao: 2 })), c)?.kind).toBe('owner');
   });
 
-  it('reports stake the owner receives', () => {
+  it('reports stake the owner receives (info)', () => {
     const m = matchTx(group(tx({ kind: 'transfer', side: 'buy', leg: 1, coldkey: TRADER, destColdkey: OWNER, tao: 2 })), ctx());
-    expect(m).toMatchObject({ kind: 'owner', incoming: true, ownerExit: false, address: OWNER });
+    expect(m).toMatchObject({ kind: 'owner', incoming: true, ownerExit: false, address: OWNER, severity: 'info' });
   });
 
   it('applies minTao', () => {
@@ -238,6 +242,15 @@ describe('matchTx: tracked wallets', () => {
   it('applies the wallet minTao', () => {
     const c = ctx({ wallets: [wallet], alerts: { wallets: { ...defaults.wallets, minTao: 2 } } });
     expect(matchTx(group(tx({ coldkey: WALLET, netuid: 99, tao: 1 })), c)).toBeNull();
+  });
+
+  it('is a warning for a tracked wallet trading at least whaleTao', () => {
+    const c = ctx({ wallets: [wallet] });
+    expect(matchTx(group(tx({ coldkey: WALLET, netuid: 99, tao: defaults.whaleTao, poolPct: null })), c)).toMatchObject({ kind: 'wallet', severity: 'warning' });
+    expect(matchTx(group(tx({ coldkey: WALLET, netuid: 99, tao: defaults.whaleTao - 1, poolPct: null })), c)).toMatchObject({ kind: 'wallet', severity: 'info' });
+    // a transfer is not a trade
+    const transfer = tx({ kind: 'transfer', side: 'neutral', coldkey: WALLET, destColdkey: TRADER, netuid: 99, tao: 10 * defaults.whaleTao, poolPct: null });
+    expect(matchTx(group(transfer), c)).toMatchObject({ kind: 'wallet', severity: 'info' });
   });
 });
 
@@ -396,16 +409,22 @@ describe('alert text', () => {
     expect(m).not.toBeNull();
     const { title, body } = txAlertText(g, m!, text);
     expect(title).toBe('SN64 Chutes: OWNER SOLD 1,234 α (64.5 τ)');
-    expect(body.split('\n')).toEqual(['Price 0.05 τ/α · impact ≈-1.23% · 0.10% of pool', 'Coldkey 5Grwva…utQY', 'Block #100', 'https://taostats.io/extrinsic/100-0003']);
+    // a real minus sign, and no URL in the stored body: the explorer link is added to pushes
+    expect(body.split('\n')).toEqual(['Price 0.05 τ/α · impact ≈\u22121.23% · 0.10% of pool', 'Coldkey 5Grwva…utQY', 'Block #100']);
+    expect(txExplorerLink(g)).toEqual({ label: 'Transaction on Taostats', url: 'https://taostats.io/extrinsic/100-0003' });
+    expect(txExplorerLink(group(tx({ extIndex: null })))).toEqual({ label: 'Block on Taostats', url: 'https://taostats.io/block/100/extrinsics' });
   });
 
-  it('keeps wallet labels as written and marks unconfirmed blocks', () => {
-    const g = group(tx({ coldkey: WALLET, kind: 'buy', side: 'buy', tao: 10, alpha: 200, final: false, netuid: 64 }));
-    const m = matchTx(g, ctx({ wallets: [{ address: WALLET, label: 'MyFund', notify: true }] }));
-    const { title, body } = txAlertText(g, m!, text);
+  it('keeps wallet labels as written and stores the same body before and after finality', () => {
+    const row = tx({ coldkey: WALLET, kind: 'buy', side: 'buy', tao: 10, alpha: 200, final: false, netuid: 64 });
+    const c = ctx({ wallets: [{ address: WALLET, label: 'MyFund', notify: true }] });
+    const g = group(row);
+    const { title, body } = txAlertText(g, matchTx(g, c)!, text);
     expect(title).toBe('SN64 Chutes: MyFund BOUGHT 10 τ (200 α)');
     expect(body).toContain('Coldkey 5FLSig…S59Y (MyFund)');
-    expect(body).toContain('Block #100 (unconfirmed)');
+    expect(body).not.toMatch(/unconfirmed/i);
+    const final = group({ ...row, final: true });
+    expect(txAlertText(final, matchTx(final, c)!, text).body).toBe(body);
   });
 
   it('names whale and large trades', () => {
@@ -419,11 +438,34 @@ describe('alert text', () => {
     expect(fmtAmount(12_345.6)).toBe('12,346');
     expect(fmtAmount(0.001234)).toBe('0.00123');
     expect(fmtChange(0.0623)).toBe('+6.2%');
-    expect(fmtChange(-0.1)).toBe('-10.0%');
+    expect(fmtChange(-0.1)).toBe('\u221210.0%');
+    expect(liquidityText({ netuid: 64, fromTao: 1_000, toTao: 850, drop: 0.15 }, 'Chutes')).toEqual({
+      title: 'SN64 Chutes: LIQUIDITY \u221215.0% IN 1H',
+      body: 'Pool TAO 1,000 τ → 850 τ (\u2212150 τ) within an hour.\nSlippage on this subnet is higher now.',
+    });
     expect(shortAddress(OWNER)).toBe('5Grwva…utQY');
     expect(subnetLabel(0, 'root')).toBe('Root');
     expect(subnetLabel(7, '  ')).toBe('SN7');
     const hit = { netuid: 64, window: '1h' as const, change: 0.06, price: 0.053, high: null, low: null };
     expect(priceMoveText(hit, 'Chutes').title).toBe('SN64 Chutes: PRICE UP 6.0% IN 1H');
+  });
+});
+
+describe('severities', () => {
+  it('ranks trades: owner exits critical, whales and owner buys warnings, the rest info', () => {
+    expect(txSeverity({ ownerExit: true, ownerBuy: false, whale: false })).toBe('critical');
+    expect(txSeverity({ ownerExit: true, ownerBuy: false, whale: true })).toBe('critical');
+    expect(txSeverity({ ownerExit: false, ownerBuy: false, whale: true })).toBe('warning');
+    expect(txSeverity({ ownerExit: false, ownerBuy: true, whale: false })).toBe('warning');
+    expect(txSeverity({ ownerExit: false, ownerBuy: false, whale: false })).toBe('info');
+  });
+
+  it('ranks market and network rules', () => {
+    expect(MARKET_SEVERITY).toEqual({ priceMove: 'warning', priceLevel: 'warning', emissionGate: 'warning', liquidity: 'critical' });
+    expect(subnetChangeSeverity({ type: 'removed' })).toBe('critical');
+    expect(subnetChangeSeverity({ type: 'owner' })).toBe('warning');
+    expect(subnetChangeSeverity({ type: 'added' })).toBe('info');
+    expect(noticeSeverity({ kind: 'dissolve_scheduled' })).toBe('critical');
+    expect(noticeSeverity({ kind: 'registration_queued' })).toBe('info');
   });
 });

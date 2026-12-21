@@ -8,14 +8,20 @@ import {
   fmtNum,
   fmtPct,
   fmtPrice,
+  fmtShareCell,
   fmtTao,
+  fmtTaoCell,
+  fmtTaoExact,
   fmtUsd,
   fmtValue,
+  initialsOf,
   looksLikeSs58,
   parseNetuidList,
+  plural,
   shortAddr,
   subnetLabel,
   timeAgo,
+  txAmountCell,
   txLabel,
 } from './format';
 
@@ -30,6 +36,7 @@ describe('fmtTao', () => {
     expect(fmtTao(12_345.6)).toBe('τ12,346');
     expect(fmtTao(1_234_567)).toBe('τ1.23M');
     expect(fmtTao(12_345, { compact: true })).toBe('τ12.3K');
+    expect(fmtTao(1234.56, { compact: true })).toBe('τ1.23K');
     expect(fmtTao(999, { compact: true })).toBe('τ999.00');
   });
   it('keeps small amounts readable', () => {
@@ -125,6 +132,12 @@ describe('fmtCompact / fmtNum / fmtBlock', () => {
   it('prefixes blocks with #', () => {
     expect(fmtBlock(9_768_133)).toBe('#9,768,133');
     expect(fmtBlock(null)).toBe('—');
+  });
+  it('pairs counts with singular or plural nouns', () => {
+    expect(plural(1, 'wallet')).toBe('1 wallet');
+    expect(plural(0, 'subnet')).toBe('0 subnets');
+    expect(plural(1200, 'subnet')).toBe('1,200 subnets');
+    expect(plural(2, 'entry', 'entries')).toBe('2 entries');
   });
 });
 
@@ -227,5 +240,60 @@ describe('txLabel', () => {
       note: 'stake move on SN5',
     });
     expect(txLabel({ ...base, kind: 'tao_transfer', side: 'neutral', netuid: null }).text).toBe('TAO XFER');
+  });
+});
+
+describe('list cells', () => {
+  it('floors TAO dust and keeps the exact amount for the tooltip', () => {
+    expect(fmtTaoCell(0.000000003)).toEqual({ text: '<τ0.0001', title: 'τ0.000000003' });
+    expect(fmtTaoCell(0.00012)).toEqual({ text: 'τ0.00012', title: null });
+    expect(fmtTaoCell(0)).toEqual({ text: 'τ0', title: null });
+    expect(fmtTaoCell(1234.5, { compact: true })).toEqual({ text: 'τ1.23K', title: null });
+    expect(fmtTaoCell(null)).toEqual({ text: '—', title: null });
+  });
+
+  it('prints exact TAO to the rao', () => {
+    expect(fmtTaoExact(0.000000003)).toBe('τ0.000000003');
+    expect(fmtTaoExact(1234.5)).toBe('τ1,234.5');
+    expect(fmtTaoExact(2)).toBe('τ2');
+    expect(fmtTaoExact(-0.25)).toBe('−τ0.25');
+  });
+
+  it('floors tiny pool shares at <0.01%', () => {
+    expect(fmtShareCell(0.0000034)).toEqual({ text: '<0.01%', title: '0.000340%' });
+    expect(fmtShareCell(0.0123)).toEqual({ text: '1.23%', title: null });
+    expect(fmtShareCell(0)).toEqual({ text: '—', title: 'No TAO went through the pool' });
+    expect(fmtShareCell(null)).toEqual({ text: '—', title: null });
+  });
+
+  it('shows the alpha of rows that move no TAO', () => {
+    const burn = txAmountCell({ tao: 0, alpha: 1234.5, kind: 'burn' }, 'α');
+    expect(burn.text).toBe('1,235\u00a0α burned');
+    expect(burn.unit).toBe('alpha');
+    expect(burn.title).toBe('No TAO moved: 1,234.5000\u00a0α burned');
+    expect(txAmountCell({ tao: 0, alpha: 12_345, kind: 'recycle' }, 'ב', { compact: true }).text).toBe('12.3K\u00a0ב recycled');
+    expect(txAmountCell({ tao: 0, alpha: 5, kind: 'transfer' }, 'α').text).toBe('5.00\u00a0α');
+    expect(txAmountCell({ tao: 0, alpha: 1234.5, kind: 'burn' }, 'α', { verb: false }).text).toBe('1,235\u00a0α');
+  });
+
+  it('keeps TAO for rows that move TAO, flooring dust', () => {
+    expect(txAmountCell({ tao: 12.3, alpha: 200, kind: 'buy' }, 'α')).toEqual({ text: 'τ12.30', title: null, unit: 'tao' });
+    expect(txAmountCell({ tao: 0.000000003, alpha: null, kind: 'tao_transfer' }, 'τ')).toEqual({
+      text: '<τ0.0001',
+      title: 'τ0.000000003',
+      unit: 'tao',
+    });
+    expect(txAmountCell({ tao: 0, alpha: null, kind: 'burn' }, 'α').text).toBe('τ0');
+  });
+});
+
+describe('initialsOf', () => {
+  it('takes the first letter of up to two words', () => {
+    expect(initialsOf('Opentensor Foundation')).toBe('OF');
+    expect(initialsOf('  rizzo  ')).toBe('R');
+    expect(initialsOf('tao.bot validator three')).toBe('TB');
+    expect(initialsOf('élan vital')).toBe('ÉV');
+    expect(initialsOf('🙂 — !')).toBeNull();
+    expect(initialsOf(null)).toBeNull();
   });
 });

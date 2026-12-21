@@ -102,7 +102,9 @@
 
 /*
  * The rail is wide enough for a compact transaction row with a subnet column
- * and two badges; it stays in view below the sticky app header (85px).
+ * and two badges; it stays in view below the sticky app header. The panels
+ * share its height and each list scrolls on its own, so every panel heading
+ * stays on screen (the rail itself never scrolls).
  */
 @media (min-width: 1400px) {
   .layout {
@@ -111,12 +113,32 @@
 
   .rail {
     position: sticky;
-    top: calc(85px + var(--space-4));
-    grid-template-columns: minmax(0, 1fr);
-    max-height: calc(100dvh - 85px - var(--space-6));
+    top: calc(var(--app-head-h) + var(--space-4));
+    display: flex;
+    flex-direction: column;
+    /* Full rail width for every panel (the grid's align-items: start would shrink them to content). */
+    align-items: stretch;
+    max-height: calc(100dvh - var(--app-head-h) - var(--space-6));
+  }
+
+  .rail > :global(.card) {
+    flex: 0 1 auto;
+    min-height: 0;
+  }
+
+  .rail > :global(.card) > :global(.card-body) {
+    --scroll-bg: var(--surface-1);
+    --scroll-shade: color-mix(in srgb, var(--text-1) 16%, transparent);
+    min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
+    /* Shadows at the top and bottom edge while there is more to scroll. */
+    background:
+      linear-gradient(var(--scroll-bg) 40%, transparent) top / 100% 24px no-repeat local,
+      linear-gradient(transparent, var(--scroll-bg) 60%) bottom / 100% 24px no-repeat local,
+      radial-gradient(farthest-side at 50% 0, var(--scroll-shade), transparent) top / 100% 10px no-repeat scroll,
+      radial-gradient(farthest-side at 50% 100%, var(--scroll-shade), transparent) bottom / 100% 10px no-repeat scroll;
   }
 }
 
@@ -149,6 +171,31 @@
 }
 
 /* ---- Rail panels ------------------------------------------------------- */
+
+.railFoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px var(--space-3);
+}
+
+.railFootLink {
+  flex: none;
+  font-weight: 500;
+}
+
+@media (pointer: coarse) {
+  .railFootLink {
+    position: relative;
+  }
+
+  .railFootLink::after {
+    position: absolute;
+    inset: -8px -4px;
+    content: '';
+  }
+}
 
 .panelNote {
   padding: 8px var(--card-pad);

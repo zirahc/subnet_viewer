@@ -8,6 +8,7 @@ import type { ServerStatus, TxRecord } from '../../shared/types.js';
 import { Bus } from '../bus.js';
 import { parseBlock, type ParseContext, type ParsedBlock } from '../chain/parseBlock.js';
 import { Db, META } from '../db.js';
+import { INDEX_GAPS_META, parseGaps } from './indexGaps.js';
 import { Indexer } from './indexer.js';
 
 vi.mock('../chain/parseBlock.js', () => ({ parseBlock: vi.fn() }));
@@ -75,14 +76,19 @@ function parsed(n: number, ctx: ParseContext): ParsedBlock {
   };
 }
 
-/** Chain fake: every call goes to `api`, whose only RPC is getBlockHash. */
-function fakeChain(archive: boolean): ConstructorParameters<typeof Indexer>[0] {
+/** Chain fake: every call goes to `api`, whose only RPC is getBlockHash. `cooldownMs`: archive cooldown it reports. */
+function fakeChain(archive: boolean, cooldownMs = 0): ConstructorParameters<typeof Indexer>[0] {
   const api = { rpc: { chain: { getBlockHash: async (n: number) => ({ toHex: () => hashOf(n) }) } } } as unknown as ApiPromise;
   return {
     ready: true,
     api,
     withHistory: <T>(fn: (a: ApiPromise) => Promise<T>): Promise<T> => fn(api),
     archive: async () => (archive ? api : null),
+    atBlock: async () => {
+      throw new Error('parseBlock is mocked');
+    },
+    archiveCooldownMs: cooldownMs,
+    learnVersions: async () => undefined,
     status: { finalizedBlock: null } as unknown as ServerStatus['chain'],
   } as unknown as ConstructorParameters<typeof Indexer>[0];
 }
@@ -104,12 +110,13 @@ afterAll(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-function setup(opts: { backfillBlocks: number; archive?: boolean; file?: string }) {
+function setup(opts: { backfillBlocks: number; archive?: boolean; cooldownMs?: number; file?: string }) {
   const file = opts.file ?? path.join(dir, `t${++seq}`, 'index.db');
   const db = new Db(file);
   const bus = new Bus();
   const market = { ownerMap: () => new Map([[64, OWNER]]), poolTaoMap: () => new Map([[64, 1_000]]) };
-  const indexer = new Indexer(fakeChain(opts.archive ?? false), db, bus, market, { backfillBlocks: opts.backfillBlocks, txRetentionDays: 14 });
+  const chain = fakeChain(opts.archive ?? false, opts.cooldownMs ?? 0);
+  const indexer = new Indexer(chain, db, bus, market, { backfillBlocks: opts.backfillBlocks, txRetentionDays: 14 });
   const events: Array<{ block: number; final: boolean; finalFlags: boolean[] }> = [];
   const notices: number[] = [];
   bus.on('txs', (e) => events.push({ block: e.block, final: e.final, finalFlags: e.txs.map((t) => t.final) }));
@@ -122,6 +129,8 @@ function setup(opts: { backfillBlocks: number; archive?: boolean; file?: string 
   closers.push(close);
   return { file, db, bus, indexer, events, notices, close };
 }
+
+const MINUTE = 60_000;
 
 /** Polls until the assertion holds (generous timeout: a retry waits 1 s). */
 const until = (assertion: () => void): Promise<void> => vi.waitFor(assertion, { timeout: 5_000, interval: 10 });
@@ -184,17 +193,92 @@ describe('Indexer final feed', () => {
     expect(db.getMeta(META.skippedCount)).toBeNull();
   });
 
-  it('skips a block whose state is pruned when no archive is reachable', async () => {
+  it('skips a block whose state is pruned when no archive is reachable, and records the gap', async () => {
     parseMock.mockImplementation(async (_api, n, ctx) => {
       if (n === 107) throw new Error('State already discarded for 0x1234');
       return parsed(n, ctx);
     });
-    const { db, bus, events } = setup({ backfillBlocks: 5, archive: false });
+    const { db, bus, events, indexer } = setup({ backfillBlocks: 5, archive: false });
     finalize(bus, 110);
     await until(() => expect(db.getMeta(META.lastBlock)).toBe('110'));
     expect(events.map((e) => e.block)).toEqual([105, 106, 108, 109, 110]);
-    expect(JSON.parse(db.getMeta(META.skippedBlocks) ?? '[]')).toEqual([107]);
+    expect(parseGaps(db.getMeta(INDEX_GAPS_META))).toEqual([
+      expect.objectContaining({ from: 107, to: 107, afterTs: tsOf(106), beforeTs: tsOf(108), attempts: 0, reason: 'state pruned and archive unavailable' }),
+    ]);
     expect(db.getMeta(META.skippedCount)).toBe('1');
+    expect(indexer.status).toMatchObject({ skippedBlocks: 1, gaps: [{ from: 107, to: 107, fromTs: tsOf(106), toTs: tsOf(108), attempts: 0 }] });
+  });
+
+  it('waits out rate limits without counting them as failed attempts', async () => {
+    let limited = 0;
+    parseMock.mockImplementation(async (_api, n, ctx) => {
+      // more rate-limit answers in a row than the 5 attempts a block gets
+      if (n === 107 && limited < 8) {
+        limited++;
+        throw new Error('-32004: Historical work rate limit exceeded: {"reason":"budget_exhausted"}');
+      }
+      return parsed(n, ctx);
+    });
+    const { db, bus, events } = setup({ backfillBlocks: 5, archive: true, cooldownMs: 1 });
+    finalize(bus, 110);
+    await until(() => expect(db.getMeta(META.lastBlock)).toBe('110'));
+    expect(limited).toBe(8);
+    expect(events.map((e) => e.block)).toEqual([105, 106, 107, 108, 109, 110]);
+    expect(db.getMeta(META.skippedCount)).toBeNull();
+    expect(parseGaps(db.getMeta(INDEX_GAPS_META))).toEqual([]);
+  });
+});
+
+describe('Indexer gaps', () => {
+  it('fills skipped blocks in the background once the state is readable again', async () => {
+    let pruned = true;
+    parseMock.mockImplementation(async (_api, n, ctx) => {
+      if (pruned && (n === 106 || n === 107)) throw new Error('State already discarded for 0x1234');
+      return parsed(n, ctx);
+    });
+    const { db, bus, events, notices, indexer } = setup({ backfillBlocks: 5, archive: false });
+    finalize(bus, 110);
+    await until(() => expect(db.getMeta(META.lastBlock)).toBe('110'));
+    expect(parseGaps(db.getMeta(INDEX_GAPS_META)).map((g) => [g.from, g.to])).toEqual([[106, 107]]);
+
+    // not due yet (the first retry waits a minute), then due but still failing: backed off
+    expect(await indexer.retryGaps()).toBe(0);
+    expect(await indexer.retryGaps(Date.now() + 2 * MINUTE)).toBe(0);
+    const deferred = parseGaps(db.getMeta(INDEX_GAPS_META));
+    expect(deferred[0]).toMatchObject({ from: 106, to: 107, attempts: 1 });
+    expect(deferred[0].retryAt).toBeGreaterThan(Date.now() + MINUTE);
+
+    pruned = false;
+    events.length = 0;
+    notices.length = 0;
+    expect(await indexer.retryGaps(Date.now() + 10 * MINUTE)).toBe(2);
+    expect(parseGaps(db.getMeta(INDEX_GAPS_META))).toEqual([]);
+    expect(events.map((e) => [e.block, e.final])).toEqual([
+      [107, true],
+      [106, true],
+    ]);
+    expect(notices).toEqual([106]);
+    expect(db.queryTxs({}).txs.map((t) => t.block)).toEqual([110, 109, 108, 107, 106, 105]);
+    expect(indexer.status).toMatchObject({ skippedBlocks: 0, gaps: [] });
+  });
+
+  it('keeps gaps across restarts and adopts the legacy list of skipped blocks', async () => {
+    parseMock.mockImplementation(async (_api, n, ctx) => parsed(n, ctx));
+    const first = setup({ backfillBlocks: 5 });
+    first.db.setMeta(META.skippedBlocks, JSON.stringify([101, 102]));
+    first.db.setMeta(META.lastBlock, 104);
+    finalize(first.bus, 110);
+    await until(() => expect(first.db.getMeta(META.lastBlock)).toBe('110'));
+    expect(parseGaps(first.db.getMeta(INDEX_GAPS_META)).map((g) => [g.from, g.to])).toEqual([[101, 102]]);
+    expect(first.indexer.status.skippedBlocks).toBe(2);
+    await first.close();
+
+    const second = setup({ backfillBlocks: 5, file: first.file });
+    finalize(second.bus, 111);
+    await until(() => expect(second.db.getMeta(META.lastBlock)).toBe('111'));
+    expect(second.indexer.status.gaps?.map((g) => [g.from, g.to])).toEqual([[101, 102]]);
+    expect(await second.indexer.retryGaps()).toBe(2);
+    expect(second.indexer.status.skippedBlocks).toBe(0);
   });
 });
 

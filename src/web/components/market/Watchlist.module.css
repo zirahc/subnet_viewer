@@ -338,6 +338,12 @@
   border-top: 0;
 }
 
+/* The row background must not paint over the card's rounded bottom corners. */
+.row:last-child {
+  border-bottom-left-radius: calc(var(--radius-l) - 1px);
+  border-bottom-right-radius: calc(var(--radius-l) - 1px);
+}
+
 @container (min-width: 820px) {
   .columns,
   .row {

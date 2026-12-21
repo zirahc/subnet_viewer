@@ -291,6 +291,16 @@
   background: var(--surface-2);
 }
 
+/* Initials stand in for an identity image from another site (see Settings → Display). */
+.avatarInitials {
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-2);
+  user-select: none;
+}
+
 .identityText {
   display: flex;
   flex-direction: column;
@@ -311,6 +321,21 @@
   gap: var(--space-3);
   font-size: 12px;
   white-space: nowrap;
+}
+
+/* Touch: taller hit areas for the small text links. */
+@media (pointer: coarse) {
+  .explorerLinks a,
+  .hotkeyName a {
+    position: relative;
+  }
+
+  .explorerLinks a::after,
+  .hotkeyName a::after {
+    position: absolute;
+    inset: -7px -2px;
+    content: '';
+  }
 }
 
 .identityRow {
@@ -356,6 +381,19 @@
   font: inherit;
   font-weight: inherit;
   white-space: nowrap;
+}
+
+/* Touch: a taller hit area around the header label (the row height stays). */
+@media (pointer: coarse) {
+  .sortButton {
+    position: relative;
+  }
+
+  .sortButton::after {
+    position: absolute;
+    inset: -12px -4px;
+    content: '';
+  }
 }
 
 .sortButton:hover {
@@ -410,4 +448,15 @@
 
 .barHit {
   fill: transparent;
+}
+
+/* Wallet page while the account loads: roughly the overview's height (value, figures, positions). */
+.overviewLoading {
+  min-height: 360px;
+}
+
+@media (max-width: 640px) {
+  .overviewLoading {
+    min-height: 520px;
+  }
 }

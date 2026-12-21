@@ -1,19 +1,22 @@
 /**
  * Alert history: paged from GET /api/alerts and joined with live arrivals,
- * filterable, with read marks and clearing.
+ * filterable, with read marks and clearing. Bodies show their explorer link as
+ * a link (never the raw URL), and a trade alert's finality is read from the
+ * finalized head now, not from the note stored when it fired.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'wouter';
 import type { AlertKind, AlertRecord } from '../../../shared/types';
+import { alertBodyParts, alertFinality, alertTitleText } from '../../lib/alertText';
 import { api, errorMessage } from '../../lib/api';
 import { fmtBlock, fmtNum, shortAddr } from '../../lib/format';
 import { explorer, routes } from '../../lib/links';
 import { alertHref } from '../../lib/notify';
-import { clearAlerts, loadRecentAlerts, markAlertsRead, useStore } from '../../lib/store';
-import { IconBell, IconCheck, IconRefresh, IconTrash } from '../icons';
+import { clearAlerts, loadRecentAlerts, markAlertsRead, noteAuthError, useStore } from '../../lib/store';
+import { IconBell, IconCheck, IconExternal, IconRefresh, IconTrash } from '../icons';
 import { FilterChip } from '../market/bits';
 import { SubnetChip } from '../SubnetChip';
-import { Age, Button, Card, cx, Dialog, EmptyState, IconButton, Loading, Segmented, Select, SeverityIcon } from '../ui';
+import { Age, Badge, Button, Card, cx, Dialog, EmptyState, IconButton, Loading, Segmented, Select, SeverityIcon } from '../ui';
 import type { SelectOption } from '../ui';
 import css from './Alerts.module.css';
 import { ALERT_KIND_LABELS, DEFAULT_ALERT_FILTER, markRead, matchesAlert, mergeHistory, txBlock } from './alertsModel';
@@ -27,9 +30,31 @@ const KIND_OPTIONS: readonly SelectOption<AlertKind | 'all'>[] = [
   ...(Object.entries(ALERT_KIND_LABELS) as Array<[AlertKind, string]>).map(([value, label]) => ({ value, label })),
 ];
 
+/** The stored body with its links as links (not raw URLs). */
+function AlertBody({ body }: { body: string }) {
+  const parts = useMemo(() => alertBodyParts(body), [body]);
+  if (parts.length === 0) return null;
+  return (
+    <span className={css.itemBody}>
+      {parts.map((p, i) =>
+        p.kind === 'text' ? (
+          <Fragment key={i}>{p.text}</Fragment>
+        ) : (
+          <a key={i} className={css.itemLink} href={p.href} target="_blank" rel="noopener noreferrer">
+            {p.label}
+            <IconExternal size={12} />
+          </a>
+        ),
+      )}
+    </span>
+  );
+}
+
 function AlertItem({ alert, fresh, onRead }: { alert: AlertRecord; fresh: boolean; onRead: (id: number) => void }) {
   const block = txBlock(alert.txId) ?? alert.block;
   const href = alertHref(alert);
+  // Re-renders only when the finality flips, not on every finalized block.
+  const finality = useStore((s) => alertFinality(alert, block, s.finalizedBlock));
   return (
     <li className={cx(css.item, !alert.read && css.unread, fresh && css.fresh)}>
       <span className={css.itemIcon}>
@@ -43,9 +68,9 @@ function AlertItem({ alert, fresh, onRead }: { alert: AlertRecord; fresh: boolea
             if (!alert.read) onRead(alert.id);
           }}
         >
-          {alert.title}
+          {alertTitleText(alert.title)}
         </Link>
-        {alert.body && <span className={css.itemBody}>{alert.body}</span>}
+        {alert.body && <AlertBody body={alert.body} />}
         <span className={css.itemMeta}>
           <span>{ALERT_KIND_LABELS[alert.kind]}</span>
           {alert.netuid !== null && <SubnetChip netuid={alert.netuid} size="sm" />}
@@ -58,6 +83,11 @@ function AlertItem({ alert, fresh, onRead }: { alert: AlertRecord; fresh: boolea
             <a href={explorer.block(block)} target="_blank" rel="noopener noreferrer">
               Block {fmtBlock(block)}
             </a>
+          )}
+          {finality === 'unconfirmed' && (
+            <Badge variant="pending" title="The block is not finalized yet, so this could still drop out">
+              Unconfirmed
+            </Badge>
           )}
           <Age ts={alert.ts} suffix />
         </span>
@@ -96,7 +126,10 @@ export function AlertHistory() {
       setFetched((cur) => mergeHistory(cur, page));
       setDone(page.length < PAGE);
     } catch (e) {
-      if (!signal?.aborted) setError(errorMessage(e));
+      if (signal?.aborted) return;
+      // The session ended elsewhere: the app switches to the guest view.
+      noteAuthError(e);
+      setError(errorMessage(e));
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
@@ -174,7 +207,7 @@ export function AlertHistory() {
         </EmptyState>
       )}
       <div className="sr-only" aria-live="polite">
-        {arrived ? `New alert: ${arrived.title}` : ''}
+        {arrived ? `New alert: ${alertTitleText(arrived.title)}` : ''}
       </div>
       <div className={css.listFoot}>
         <span>

@@ -79,8 +79,9 @@ export function AboutCard() {
             </Formula>
             <Formula name="Root (SN0)">Stake and unstake at a fixed 1:1 price, so it has no market cap.</Formula>
             <Formula name="Whale">
-              A trade of at least {whaleTao === null ? 'the whale size' : fmtTao(whaleTao)}, set under Alerts → Rules. Owner trades are trades by the
-              subnet owner&apos;s coldkey.
+              A successful pool buy or sell of at least {whaleTao === null ? 'the whale size' : fmtTao(whaleTao)} (set under Alerts → Rules) or of
+              1% of the pool. TAO transfers, root stakes and other rows without a pool swap never count. Owner trades are trades by the subnet
+              owner&apos;s coldkey.
             </Formula>
           </dl>
           {network && <p className="t-small">Network values as of block {fmtBlock(network.block)}.</p>}

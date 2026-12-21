@@ -67,6 +67,7 @@ export function TxFeedTable({ netuid, filter, showPending, title, actions, ariaL
       )}
       <TxList
         variant="table"
+        hideSubnet
         txs={feed.rows}
         limit={count}
         loading={feed.loading}

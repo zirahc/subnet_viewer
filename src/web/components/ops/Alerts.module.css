@@ -67,6 +67,16 @@
   overflow-wrap: anywhere;
 }
 
+/* The explorer link inside a body: underlined (not told apart by color alone) and marked external. */
+.itemLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .itemMeta {
   display: flex;
   flex-wrap: wrap;
@@ -119,6 +129,20 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+}
+
+/* A rule's master switch with its visible On / Off (the switch itself is named after the rule). */
+.ruleSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.ruleState {
+  min-width: 3ch;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
 }
 
 .ruleBody[data-off] .ruleFields {
@@ -239,25 +263,22 @@
   line-height: 1.6;
 }
 
-.steps code,
-.envList code {
+.steps code {
   font-family: var(--font-mono);
   font-size: 11.5px;
   color: var(--text-1);
 }
 
-.envList {
+/* Chat ID and webhook URL: the field, then its buttons */
+.channelForm {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  margin: 4px 0;
-  font-size: 12px;
+  flex-direction: column;
+  gap: var(--space-2);
 }
 
-.envName {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
+/* Long unbroken values (the masked webhook URL) move to their own line first, then wrap anywhere */
+.wrapAnywhere {
+  overflow-wrap: anywhere;
 }
 
 .alignEnd {
@@ -284,6 +305,24 @@
 
 .details[open] summary {
   margin-bottom: var(--space-2);
+}
+
+@media (pointer: coarse) {
+  .itemLink {
+    min-height: 32px;
+  }
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  .channels :global(.btn) {
+    min-height: 44px;
+  }
+
+  .details summary {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

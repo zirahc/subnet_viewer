@@ -43,8 +43,8 @@ const parseWindow = oneOf<ChangeWindow>(['1h', '24h', '7d']);
 
 const SIZE_LABEL: Record<SizeBy, string> = { marketCap: 'market cap', liquidity: 'liquidity' };
 const ARROWS: Record<string, Direction> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
-/** Near-black in both themes (light text-1 = dark surface-1). */
-const DARK_INK = 'light-dark(var(--text-1), var(--surface-1))';
+/** Near-black ink: text-1 in light; pure black in dark, which keeps 4.5:1 on the mid-green fills. */
+const DARK_INK = 'light-dark(var(--text-1), #000)';
 const FALLBACK_RGB: Rgb = [128, 128, 128];
 
 interface HeatDatum {
@@ -243,10 +243,10 @@ function HeatCells({ cells, win, sizeLabel }: { cells: readonly TreemapCell<Heat
             key={d.netuid}
             href={routes.subnet(d.netuid)}
             data-netuid={d.netuid}
-            className={cx(css.heatCell, inkIndex === 0 ? css.inkLight : css.inkDark, level === 3 && css.heatLarge)}
+            className={cx(css.heatCell, inkIndex === 0 ? css.inkLight : css.inkDark, level === 3 && css.heatLarge, level === 0 && css.heatTiny)}
             style={{ left: c.x + 1, top: c.y + 1, width: w, height: h, background: divergingFill(d.pos) }}
             tabIndex={i === activeIndex ? 0 : -1}
-            aria-label={`SN${d.netuid}${d.name ? ` ${d.name}` : ''}: ${win} ${d.change === null ? 'no data' : change}, ${sizeLabel} ${money(d.size, { compact: true })}`}
+            aria-label={`SN${d.netuid}${d.name ? ` ${d.name}` : ''} ${d.change === null ? 'no data' : change} over ${win}, ${sizeLabel} ${money(d.size, { compact: true })}`}
             onMouseEnter={(e) => show(e, d.netuid)}
             onFocus={(e) => {
               setActive(d.netuid);
