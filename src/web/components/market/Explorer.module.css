@@ -1,0 +1,451 @@
+/* Explorer: filters, sortable table, heatmap, emission race. */
+
+/* ---- Filters ------------------------------------------------------------- */
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.search {
+  flex: 0 1 300px;
+  min-width: 200px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.count {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.view {
+  padding: var(--card-pad);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  background: var(--surface-1);
+}
+
+.viewFlush {
+  padding: 0;
+  overflow: hidden;
+}
+
+/* ---- Table --------------------------------------------------------------- */
+
+.tableWrap {
+  max-height: max(420px, calc(100dvh - 260px));
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.table th {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.stickyCol {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 220px;
+  max-width: 300px;
+  background: var(--surface-1);
+  box-shadow: inset -1px 0 0 var(--border);
+}
+
+.table th.stickyCol {
+  z-index: 2;
+}
+
+@media (max-width: 640px) {
+  .stickyCol {
+    min-width: 0;
+    max-width: 180px;
+  }
+}
+
+.headSep {
+  margin: 0 2px;
+  color: var(--text-3);
+}
+
+.sortBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sortNum {
+  flex-direction: row-reverse;
+}
+
+.sortBtn:hover,
+.sortActive {
+  color: var(--text-1);
+}
+
+.sortIcon {
+  flex: none;
+  color: var(--text-3);
+}
+
+.sortActive .sortIcon {
+  color: var(--accent-ink);
+}
+
+.row {
+  cursor: pointer;
+}
+
+.row:hover .stickyCol {
+  background: var(--surface-2);
+}
+
+.subnetCell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.subnetChip {
+  min-width: 0;
+}
+
+/* ---- Heatmap ------------------------------------------------------------- */
+
+.heatBox {
+  position: relative;
+  width: 100%;
+}
+
+.heatCells {
+  position: absolute;
+  inset: 0;
+}
+
+.heatCell {
+  position: absolute;
+  display: flex;
+  overflow: hidden;
+  padding: 6px;
+  border-radius: 3px;
+  font-size: 11px;
+  line-height: 1.25;
+  text-decoration: none;
+  transition: filter var(--dur) var(--ease);
+}
+
+.heatCell:hover {
+  filter: brightness(0.94);
+  text-decoration: none;
+}
+
+.heatCell:focus-visible {
+  z-index: 1;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 1px var(--surface-1);
+}
+
+.inkLight {
+  color: var(--text-on-fill);
+}
+
+.inkDark {
+  color: light-dark(var(--text-1), var(--surface-1));
+}
+
+.heatLabel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.heatId {
+  font-weight: 600;
+}
+
+.heatName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.heatChange {
+  font-weight: 500;
+}
+
+.heatLarge {
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+.heatLarge .heatId {
+  font-size: 15px;
+}
+
+.heatLegend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 24px;
+  width: 100%;
+}
+
+.scale {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: min(320px, 100%);
+}
+
+.scaleBar {
+  height: 10px;
+  border-radius: 3px;
+  background: linear-gradient(to right in oklab, var(--down-mark), var(--div-neutral), var(--up-mark));
+}
+
+.scaleTicks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.scaleTick {
+  font-variant-numeric: tabular-nums;
+}
+
+.noData {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+/* ---- Emission race ------------------------------------------------------- */
+
+.race {
+  container-type: inline-size;
+}
+
+.raceHead,
+.raceRow {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) minmax(96px, 1.3fr) 52px;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.raceShare,
+.raceWide,
+.raceScaleEnd {
+  display: none;
+}
+
+@container (min-width: 560px) {
+  .raceHead,
+  .raceRow {
+    grid-template-columns: 28px minmax(120px, 1.1fr) minmax(140px, 2fr) 60px 60px;
+    gap: var(--space-3);
+  }
+
+  .raceShare,
+  .raceScaleEnd {
+    display: block;
+  }
+}
+
+@container (min-width: 760px) {
+  .raceHead,
+  .raceRow {
+    grid-template-columns: 28px minmax(150px, 1.1fr) minmax(200px, 2fr) 64px 64px 64px 76px;
+  }
+
+  .raceWide {
+    display: block;
+  }
+}
+
+/* Stays in view under the app header while the long ranking scrolls. */
+.raceHead {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-1);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+/* From 1024px the app header (top bar 53px + ticker 32px) is sticky too. */
+@media (min-width: 1024px) {
+  .raceHead {
+    top: 85px;
+  }
+}
+
+/* Labels at the meter's ends and at its centre (the gate bar line). */
+.raceScale {
+  position: relative;
+  height: 16px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.raceScale > * {
+  position: absolute;
+  top: 0;
+}
+
+.raceScale > :first-child {
+  left: 0;
+}
+
+.raceScale > :last-child {
+  right: 0;
+}
+
+.raceScaleBar {
+  left: 50%;
+  color: var(--text-1);
+  transform: translateX(-50%);
+}
+
+.raceList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.raceRow {
+  position: relative;
+  min-height: 32px;
+  padding: 2px 0;
+  font-size: 12px;
+}
+
+.raceNear {
+  background: var(--accent-wash);
+}
+
+.raceAfterBar {
+  margin-top: 26px;
+}
+
+.raceDivider {
+  position: absolute;
+  top: -22px;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 18px;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.raceDivider::before,
+.raceDivider::after {
+  flex: 1;
+  border-top: 1.5px dashed var(--text-2);
+  content: '';
+}
+
+.raceDividerText {
+  flex: none;
+  font-weight: 500;
+}
+
+.raceRank {
+  color: var(--text-2);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.raceName {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-width: 0;
+}
+
+.raceMeter {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 28px;
+}
+
+/* The gate bar: a dashed reference line through every row. */
+.raceMeter::before {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  left: 50%;
+  border-left: 1.5px dashed var(--text-2);
+  content: '';
+}
+
+.gateBar {
+  position: absolute;
+  top: 50%;
+  height: 8px;
+  margin-top: -4px;
+}
+
+/* Square at the bar (the baseline), rounded at the data end. */
+.gateAbove {
+  border-radius: 0 4px 4px 0;
+  background: var(--accent);
+}
+
+.gateBelow {
+  border-radius: 4px 0 0 4px;
+  background: var(--series-other);
+}
+
+.raceNum {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.swatchAbove {
+  background: var(--accent);
+}
+
+.swatchBelow {
+  background: var(--series-other);
+}
+
+@media (forced-colors: active) {
+  .gateAbove {
+    background: CanvasText;
+  }
+
+  .gateBelow {
+    background: GrayText;
+  }
+
+  .heatCell {
+    border: 1px solid CanvasText;
+  }
+}

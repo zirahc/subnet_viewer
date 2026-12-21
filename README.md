@@ -1,0 +1,121 @@
+# Subnet Viewer
+
+A live tracker for Bittensor subnets, built for trading. Pick the subnets you care about. Each one gets a card with its price, market cap, liquidity, flows, emission and live transactions, and the app alerts you to large trades, owner activity and wallets you follow.
+
+It reads the Bittensor chain (finney) directly. It needs no API keys, holds no keys and never signs anything: it is read-only.
+
+## What you get
+
+| Page | What it is for |
+|---|---|
+| **Dashboard** `/` | One card per watched subnet: live price (τ and $), 1h/24h change, sparkline, market cap (and circulating cap), liquidity, 24h volume and net flow, emission share and τ/day, emission-gate status, buy/sell pressure, owner line, live trades, and a one-click buy quote. Beside the cards: a **whale tape** (big trades on any subnet) and **owner activity**. |
+| **Watchlist** `/watchlist` | Add subnets by number. Lists and ranges work: `1, 4, 8-12`. You can also search by name. Reorder (drag or keyboard), add a note, and override the large-trade threshold per subnet. |
+| **Explorer** `/subnets` | Every subnet in one sortable table, a **heatmap** sized by market cap or liquidity and colored by 1h/24h/7d change, and an **emission race**: each subnet's distance to the emission-gate bar (the top-48 rule). |
+| **Subnet** `/subnet/64` | Price chart (5m/1h/4h/1d, line or candles, net-flow or volume pane, EMA line), key figures, alpha supply split, transactions, validators, owner activity, emission split, and a **slippage calculator** ("what does selling 500 τ cost me?"). |
+| **Feed** `/feed` | Every trade on the chain as blocks land. Filter by subnet, kind, side, size, watchlist, owners or tracked wallets. Pause, export to CSV, and see a buys-vs-sells chart. |
+| **Wallets** `/wallets`, `/wallet/<address>` | Track any coldkey with a label. Each wallet shows its positions valued at spot **and** at what selling would really return (exit value after slippage), plus its trades and the subnets it owns. Owners of your watched subnets are one click away. |
+| **Alerts** `/alerts` | History, rules, price levels and delivery channels. |
+| **Settings** `/settings` | Theme (light / dark / system), colorblind-safe colors, τ or $, density, backup and restore of your setup, and server status. |
+
+**Alerts** fire on:
+- large trades, either over N τ or over x% of the pool
+- whale trades
+- **subnet-owner** sells, transfers and moves
+- activity of tracked wallets
+- price moves and price levels
+- liquidity drops
+- emission-gate crossings
+- new, removed or re-owned subnets
+
+They appear in the app (toast, bell, optional desktop notification and sound) and can be pushed to **Telegram** and/or **Discord**.
+
+**Other features:**
+- Light and dark themes, plus a colorblind mode (blue/orange instead of green/red).
+- Ctrl/⌘ K command palette: jump to a subnet, paste an address, or add subnets.
+- A ticker strip.
+- Deep links to taostats and TaoMarketCap from every subnet, address, block and transaction.
+
+## How the numbers are defined
+
+Every value comes from the chain at a known block. The **Settings → About** panel shows these formulas with live values.
+
+| Figure | Definition |
+|---|---|
+| Price | Pool spot price, τ per alpha (`swapRuntimeApi.currentAlphaPriceAll`). Pools are Balancer-style weighted pools, so the price is `((1−w)/w) · taoIn/alphaIn`, with `w ≈ 0.5`. |
+| Market cap | `price × (alphaIn + alphaOut)`, the btcli convention. Explorers differ: taostats subtracts burned alpha, and TaoMarketCap also subtracts protocol-owned alpha. |
+| Circulating cap | `price × (alphaOut − protocol-owned − burned)`: the value actually held by stakers. This is the one to compare across subnets. |
+| FDV | `price × 21M` |
+| Liquidity | τ in the pool. Pool TVL is `taoIn + alphaIn × price`. |
+| Exit liquidity | τ you would get by selling all outstanding alpha into the pool. |
+| Emission | The share of the 0.5 τ/block network emission after the maturity discount and the price gate. τ/day = `share × 3,600`. "Chain buys" is the part of that emission the protocol uses to buy alpha (`SubnetExcessTao`). |
+| Emission gate | The Hill price gate around the 48th-ranked subnet (`gateDistance < 1` = below the bar, where emission is cut sharply). |
+| Volume, net flow (1h/24h/7d) | Differences of the chain's cumulative counters: `subnet_volume` includes protocol chain buys; `SubnetTaoFlow` counts user stake in minus out. |
+| Buys / sells, trade counts | From the app's own index of trades. A small "partial" note shows when the index does not yet cover the whole window. |
+| TAO/USD | The on-chain oracle (`taoUsdPrice`, fed every ~25 blocks), with CoinGecko as a fallback. |
+
+The research behind these definitions, all checked against the live chain (runtime spec 600, December 2026), is in [docs/research/](docs/research/). The design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Run it locally
+
+You need Node.js 22.13 or newer (24 recommended; see `.node-version`).
+
+```bash
+npm install
+npm run dev          # server on :8080 + web app on http://localhost:5173 (hot reload)
+```
+
+Production build:
+
+```bash
+npm run build        # web app -> dist/web, server -> dist/server
+npm start            # http://localhost:8080
+```
+
+On first start the app indexes the last 2 hours of transactions. It also builds 7 days of price history from the archive node in the background; the dashboard shows "Warming up" until that finishes. Data is stored in `data/subnet-viewer.db`.
+
+Other scripts: `npm run typecheck`, `npm test`. These need the live chain: `npx tsx scripts/smoke-chain.ts`, `npx tsx scripts/smoke-data.ts`, and `npx tsx scripts/smoke-api.ts [url]` (checks a running server).
+
+## Deploy on Render
+
+The repo includes a Blueprint ([render.yaml](render.yaml)). Push the repo to GitHub or GitLab. Then in Render go to **New → Blueprint**, pick the repo and fill in the secret values it asks for.
+
+**Choose a plan.** This matters for a trading tool.
+
+| | Starter + disk (default in `render.yaml`) | Free |
+|---|---|---|
+| Cost | $7/month + $0.25/month for the 1 GB disk | $0 |
+| Always on | Yes, so alerts reach Telegram/Discord at any hour | Sleeps after 15 min without visitors; about 1 min to wake |
+| History and settings | Kept on the disk across deploys and restarts | Lost on every sleep, restart or deploy |
+| Gaps | None while running | Trades during sleep are backfilled only up to 2 hours (`BACKFILL_BLOCKS`) |
+
+To use the free plan, set `plan: free` and delete the `disk:` block in `render.yaml`. Then set `DEFAULT_WATCHLIST` and `DEFAULT_WALLETS` so that a fresh start knows your subnets and wallets. Settings → Backup lets you save and restore everything else.
+
+**Environment variables.** All are optional. [.env.example](.env.example) documents every one.
+
+| Variable | Purpose |
+|---|---|
+| `APP_PASSWORD` (+ `APP_USER`, default `admin`) | Puts a browser login on the whole app. **Set it.** Without it anyone with your URL can see and change your watchlist, wallets and alerts. |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Telegram alerts. Create a bot with @BotFather, message it, then read your chat id from `https://api.telegram.org/bot<TOKEN>/getUpdates`. |
+| `DISCORD_WEBHOOK_URL` | Discord alerts. Server settings → Integrations → Webhooks. |
+| `DEFAULT_WATCHLIST`, `DEFAULT_WALLETS` | Seed an empty database, e.g. `64,51,4,8` and `whale:5F…,owner:5C…`. |
+| `DATA_DIR` | Where the database lives. It is `/var/data` (the disk) in `render.yaml`. |
+| `SUBTENSOR_WS`, `SUBTENSOR_ARCHIVE_WS` | Chain endpoints. They default to the public OpenTensor nodes. Set the archive to `off` to skip history bootstrap and deep backfill. |
+| `TX_RETENTION_DAYS` (14), `CANDLE_RETENTION_DAYS` (90), `BACKFILL_BLOCKS` (600), `HISTORY_BOOTSTRAP_HOURS` (168) | History limits. |
+
+Render notes:
+- The health check is `/api/health`. It does not depend on the chain, so a chain outage does not cause restart loops; the chain state shows in the app instead.
+- Do not set `NODE_ENV` yourself. The build needs the dev dependencies, and Render sets `NODE_ENV=production` at runtime anyway.
+- Live updates use Server-Sent Events. Render ends any HTTP response after 100 minutes, and the app reconnects and resyncs on its own.
+- The public chain endpoints are rate-limited. The archive node also limits deep history queries, so the first price-history build can take several minutes. It resumes where it stopped.
+
+## Architecture in one paragraph
+
+**Data flow.** One Node process (Express 5) keeps a WebSocket to a Subtensor node. On every block it reads prices; every ~5 blocks (or 60 s) it takes a full snapshot of all subnets (`getAllDynamicInfo`, emission-gate info, credited flow, supply and lending data). It also parses each block's events into trades, with a fast unfinalized feed and a persisted finalized feed.
+
+**Storage and API.** Results go to SQLite (`node:sqlite`): 5-minute candles that carry the chain's cumulative counters, trades, alerts and settings. They reach the browser over a REST API plus one SSE stream.
+
+**Web app.** React 19 with lightweight-charts. Code: [src/server](src/server), [src/web](src/web), shared types in [src/shared/types.ts](src/shared/types.ts).
+
+## Disclaimer
+
+This is an analytics tool, not financial advice. Figures can lag the chain by a block or two, can be incomplete while history is still being indexed, and depend on public RPC endpoints. Verify on-chain before acting.

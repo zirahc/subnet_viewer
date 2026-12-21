@@ -1,0 +1,110 @@
+/*
+ * Design tokens: the single source of truth for color in the app.
+ *
+ * Values come from the validated dataviz reference palette (surfaces, inks,
+ * categorical slots, status). The extra text tokens (up/down/owner/whale ink)
+ * were contrast-checked against the card surface (WCAG >= 4.5:1 in both modes).
+ *
+ * Theme switching: <html data-theme="light|dark"> forces a mode; without the
+ * attribute the OS preference wins (color-scheme: light dark). All colors use
+ * light-dark(), so switching themes means changing color-scheme only.
+ *
+ * Canvas code (charts) must not parse these strings: resolve them with
+ * cssColor('--token') from src/web/lib/theme.ts, which reads the computed color.
+ *
+ * Direction rule: up/down/buy/sell color is never the only cue. Always pair it
+ * with an arrow (▲ ▼), a sign (+ −) or a word (BUY / SELL).
+ */
+:root {
+  color-scheme: light dark;
+
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Consolas, monospace;
+
+  /* Surfaces */
+  --page: light-dark(#f9f9f9, #0b0b0b);
+  --surface-1: light-dark(#ffffff, #191919);          /* cards, chart surface */
+  --surface-2: light-dark(#f3f3f3, #212121);          /* insets, table header, hover rows */
+  --surface-3: light-dark(#ebebeb, #2a2a2a);          /* pressed / selected */
+  --border: light-dark(rgba(11, 11, 11, 0.10), rgba(255, 255, 255, 0.10));
+  --border-strong: light-dark(rgba(11, 11, 11, 0.18), rgba(255, 255, 255, 0.18));
+  --grid: light-dark(#e7e7e7, #303030);              /* hairline gridlines (solid) */
+  --axis: light-dark(#c2c2c2, #474747);              /* baseline / axis */
+
+  /* Ink */
+  --text-1: light-dark(#191919, #efefef);            /* primary */
+  --text-2: light-dark(#666666, #9c9c9c);            /* secondary: labels, axis, timestamps */
+  --text-3: light-dark(#8a8a8a, #7a7a7a);            /* tertiary, non-essential only (< 4.5:1) */
+  --text-on-fill: #ffffff;                            /* label inside a saturated fill */
+
+  /* UI accent (links, focus, active nav, primary buttons) = categorical slot 1 */
+  --accent: light-dark(#257de0, #338ced);
+  --accent-ink: light-dark(#1b64be, #519ced);        /* accent used as text */
+  --accent-wash: color-mix(in srgb, var(--accent) 12%, transparent);
+  --focus-ring: 0 0 0 2px var(--surface-1), 0 0 0 4px var(--accent);
+
+  /* Direction: marks (lines, bars, dots) and inks (text). */
+  --up-mark: #0aac23;
+  --down-mark: #dc3c3d;
+  --up-ink: light-dark(#006c10, #53c556);
+  --down-ink: light-dark(#c4292a, #f06a6b);
+  --up-wash: color-mix(in srgb, var(--up-mark) 12%, transparent);
+  --down-wash: color-mix(in srgb, var(--down-mark) 12%, transparent);
+  --flat-ink: var(--text-2);
+
+  /* Entity tags (always rendered as a labelled badge, never color alone) */
+  --owner-ink: light-dark(#9a4a00, #f5a35c);
+  --owner-wash: color-mix(in srgb, #f18a59 16%, transparent);
+  --whale-ink: light-dark(#5b3fd0, #9887ef);
+  --whale-wash: color-mix(in srgb, #6a4ce2 14%, transparent);
+  --tracked-ink: var(--accent-ink);
+  --tracked-wash: var(--accent-wash);
+
+  /* Status (reserved meaning; always icon + label) */
+  --good: #0aac23;
+  --warning: #fbb315;
+  --serious: #f18a59;
+  --critical: #dc3c3d;
+
+  /* Categorical slots: identity only, assigned in this fixed order, never cycled */
+  --series-1: light-dark(#257de0, #338ced);
+  --series-2: light-dark(#f47230, #e76624);
+  --series-3: light-dark(#00b894, #00a888);
+  --series-4: light-dark(#f2a600, #d28e05);
+  --series-5: light-dark(#ee7fac, #e24d8b);
+  --series-6: light-dark(#008a17, #0aac23);
+  --series-7: light-dark(#6a4ce2, #9887ef);
+  --series-8: light-dark(#ec4647, #eb6263);
+  --series-other: light-dark(#b3b3b3, #5c5c5c);      /* de-emphasis / "Other" */
+
+  /* Diverging (heatmap by % change): two poles + neutral gray midpoint */
+  --div-neutral: light-dark(#efefef, #383838);
+
+  /* Shape & rhythm */
+  --radius-s: 6px;
+  --radius-m: 10px;
+  --radius-l: 14px;
+  /* light-dark() only takes colors, so it wraps the shadow color, not the whole shadow. */
+  --shadow-1: 0 1px 2px light-dark(rgba(0, 0, 0, 0.04), rgba(0, 0, 0, 0.5));
+  --shadow-pop: 0 8px 28px light-dark(rgba(0, 0, 0, 0.12), rgba(0, 0, 0, 0.6));
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+}
+
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+/*
+ * Colorblind-safe direction (Settings > "Up/down colors"): blue for up/buy,
+ * orange for down/sell. Inks contrast-checked (>= 4.5:1) in both modes.
+ */
+:root[data-cvd="on"] {
+  --up-mark: light-dark(#257de0, #338ced);
+  --down-mark: light-dark(#f47230, #e76624);
+  --up-ink: light-dark(#1b64be, #519ced);
+  --down-ink: light-dark(#b5500f, #f18a59);
+}

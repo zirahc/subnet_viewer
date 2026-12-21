@@ -1,0 +1,50 @@
+# Render Blueprint for the Bittensor subnet viewer.
+# One Node web service serves the web app, the REST API and the live stream (SSE),
+# and keeps one outbound WebSocket to a Subtensor node.
+#
+# Plan choice (see README "Deploying on Render"):
+#   starter (0.5 CPU / 512 MB, $7/mo) + 1 GB disk ($0.25/mo)  <- default below
+#     Always on: alerts keep firing, history and settings persist across deploys.
+#   free: delete the `disk:` block and set `plan: free`.
+#     Sleeps after 15 min without visitors, loses its database on every sleep/restart,
+#     and Telegram/Discord alerts only run while someone has the app open.
+#     Set DEFAULT_WATCHLIST / DEFAULT_WALLETS so a fresh start still knows your subnets.
+services:
+  - type: web
+    name: subnet-viewer
+    runtime: node
+    plan: starter
+    region: oregon            # oregon | ohio | virginia | frankfurt | singapore (cannot be changed later)
+    branch: main
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeployTrigger: commit
+    envVars:
+      # Node version comes from .node-version (24). Do not set NODE_ENV here: it would also
+      # apply at build time and make npm skip the build tools.
+      - key: SUBTENSOR_WS
+        value: wss://entrypoint-finney.opentensor.ai:443
+      - key: SUBTENSOR_ARCHIVE_WS
+        value: wss://archive.chain.opentensor.ai:443
+      - key: DATA_DIR
+        value: /var/data
+      # Protects the whole app with a browser login (user "admin" unless APP_USER is set).
+      # Strongly recommended: without it anyone with the URL can change your watchlist and alerts.
+      - key: APP_PASSWORD
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: DISCORD_WEBHOOK_URL
+        sync: false
+      # Seeds an empty database, e.g. "64,51,4,8" and "whale:5F...,owner:5C...".
+      - key: DEFAULT_WATCHLIST
+        sync: false
+      - key: DEFAULT_WALLETS
+        sync: false
+    disk:
+      name: subnet-viewer-data
+      mountPath: /var/data
+      sizeGB: 1

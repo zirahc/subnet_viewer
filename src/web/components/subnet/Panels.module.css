@@ -1,0 +1,468 @@
+/* Subnet detail tabs: transactions, validators, owner, emissions, slippage. Colors from tokens.css only. */
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.panelLoading {
+  display: grid;
+  place-items: center;
+  min-height: 200px;
+}
+
+/* Stat tiles share one surface, like the page's key figures. */
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
+  gap: var(--space-4) var(--space-5);
+  padding: var(--card-pad);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  background: var(--surface-1);
+}
+
+.twoCol {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr));
+  align-items: start;
+  gap: var(--space-4);
+}
+
+/* ---- Transactions ------------------------------------------------------ */
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.minInput {
+  width: 136px;
+}
+
+.feedFoot {
+  display: flex;
+  justify-content: center;
+}
+
+.feedError {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 10px var(--card-pad);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.feedErrorIcon {
+  flex: none;
+  color: var(--warning-ink);
+}
+
+/* ---- Validators and owner ---------------------------------------------- */
+
+.hotkey {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 240px;
+  min-width: 0;
+}
+
+.shareCell {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.shareTrack {
+  position: relative;
+  flex: none;
+  width: 64px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--surface-3);
+}
+
+.shareFill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 0 3px 3px 0;
+  background: var(--series-1);
+}
+
+.shareText {
+  min-width: 5ch;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* ---- Segmented bar ------------------------------------------------------ */
+
+.segWrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.segBar {
+  display: flex;
+  gap: 2px;
+  height: 20px;
+}
+
+.seg {
+  flex-basis: 0;
+  min-width: 2px;
+  transition: opacity var(--dur) var(--ease);
+}
+
+.seg:first-child {
+  border-radius: 4px 0 0 4px;
+}
+
+.seg:last-child {
+  border-radius: 0 4px 4px 0;
+}
+
+.seg:only-child {
+  border-radius: 4px;
+}
+
+.segBar:hover .seg:not(:hover) {
+  opacity: 0.55;
+}
+
+.segLegend {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+
+.segItem {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto 6ch;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.segLabel {
+  overflow: hidden;
+  color: var(--text-1);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.segValue {
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.segShare {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* ---- Emission gate ------------------------------------------------------ */
+
+.gateStack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.gate {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.gateHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px var(--space-3);
+}
+
+.gateTitle {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.gateStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* The tone colors the status icon; the words stay in text ink. */
+.gateStatusText {
+  color: var(--text-1);
+}
+
+.tone_good {
+  color: var(--good);
+}
+
+.tone_warning {
+  color: var(--warning-ink);
+}
+
+.tone_critical {
+  color: var(--critical);
+}
+
+.tone_info {
+  color: var(--accent);
+}
+
+.gateTrack {
+  position: relative;
+  height: 8px;
+  margin: 6px 0;
+  border-radius: 4px;
+  background: var(--surface-3);
+}
+
+.gateRef {
+  position: absolute;
+  top: -6px;
+  bottom: -6px;
+  left: 50%;
+  margin-left: -0.75px;
+  border-left: 1.5px dashed var(--text-2);
+}
+
+.gateMarker {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--surface-1);
+  transform: translate(-50%, -50%);
+  transition: left var(--dur) var(--ease);
+}
+
+.marker_good {
+  background: var(--good);
+}
+
+.marker_warning {
+  background: var(--warning);
+}
+
+.marker_critical {
+  background: var(--critical);
+}
+
+.marker_info {
+  background: var(--accent);
+}
+
+.gateScale {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.gateScale > :last-child {
+  text-align: right;
+}
+
+.gateScaleBar {
+  color: var(--text-1);
+}
+
+/* ---- Slippage ----------------------------------------------------------- */
+
+.slipGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
+  align-items: start;
+  gap: var(--space-4);
+}
+
+.calc {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.amountField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-self: stretch;
+  max-width: 320px;
+}
+
+.quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.quoteBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  align-self: stretch;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+  transition: opacity var(--dur) var(--ease);
+}
+
+.quoteBox[data-refreshing] {
+  opacity: 0.55;
+}
+
+.quoteOut {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.quoteLabel {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.quoteValue {
+  font-size: 20px;
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.quoteNote {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.cellHint {
+  color: var(--text-2);
+}
+
+/* ---- Impact curve (SVG) ------------------------------------------------- */
+
+.curve {
+  position: relative;
+  height: 240px;
+  min-width: 0;
+}
+
+.curveSvg {
+  display: block;
+  overflow: visible;
+  touch-action: pan-y;
+}
+
+.gridLine {
+  stroke: var(--grid);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.zero {
+  stroke: var(--axis);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.axisText {
+  fill: var(--text-2);
+  font-size: 11px;
+}
+
+.refLine {
+  stroke: var(--text-2);
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+}
+
+.refText {
+  fill: var(--text-2);
+  font-size: 11px;
+}
+
+.lineBuy,
+.lineSell {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.lineBuy {
+  stroke: var(--up-mark);
+}
+
+.lineSell {
+  stroke: var(--down-mark);
+}
+
+.endBuy,
+.endSell {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.endBuy {
+  fill: var(--up-ink);
+}
+
+.endSell {
+  fill: var(--down-ink);
+}
+
+.cross {
+  stroke: var(--axis);
+  stroke-width: 1;
+}
+
+.dotBuy,
+.dotSell {
+  stroke: var(--surface-1);
+  stroke-width: 2;
+}
+
+.dotBuy {
+  fill: var(--up-mark);
+}
+
+.dotSell {
+  fill: var(--down-mark);
+}
+
+.keyBuy {
+  background: var(--up-mark);
+}
+
+.keySell {
+  background: var(--down-mark);
+}

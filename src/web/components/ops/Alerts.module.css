@@ -1,0 +1,297 @@
+/* Alerts page: history, rules editor, price levels and channels. Colors come from tokens.css only. */
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.historyToolbar {
+  padding: 0 var(--card-pad) var(--space-3);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--space-3);
+  padding: 10px var(--card-pad);
+  border-top: 1px solid var(--border);
+}
+
+.item:first-child {
+  border-top: 0;
+}
+
+.item.unread {
+  background: var(--accent-wash);
+}
+
+.item.fresh {
+  animation: alert-in 700ms var(--ease);
+}
+
+.itemIcon {
+  padding-top: 1px;
+}
+
+.itemText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.itemTitle {
+  color: var(--text-1);
+  overflow-wrap: anywhere;
+}
+
+.unread .itemTitle {
+  font-weight: 600;
+}
+
+.itemBody {
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.itemMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.itemActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.unreadDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.listFoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--card-pad);
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+@keyframes alert-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+/* Rules editor */
+.rules {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr));
+  gap: var(--space-4);
+}
+
+.ruleBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.ruleBody[data-off] .ruleFields {
+  opacity: 0.55;
+}
+
+.ruleFields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: var(--space-3);
+  transition: opacity var(--dur) var(--ease);
+}
+
+.help {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.saveBar {
+  position: sticky;
+  bottom: 12px;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-pop);
+}
+
+.saveText {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+  font-size: 12px;
+}
+
+.noticeText {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Price levels */
+.levelForm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.levelRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+}
+
+.levelNotes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  min-height: 18px;
+}
+
+.levelNetuid {
+  width: 96px;
+}
+
+.levelPrice {
+  width: 140px;
+}
+
+.levelOff {
+  color: var(--text-2);
+}
+
+.levelActions {
+  white-space: nowrap;
+}
+
+.levelTable tr[aria-current] > td {
+  background: var(--accent-wash);
+}
+
+/* Channels */
+.channels {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
+  gap: var(--space-4);
+}
+
+.channelHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.steps {
+  margin: 0;
+  padding-left: 20px;
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.6;
+}
+
+.steps code,
+.envList code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-1);
+}
+
+.envList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 4px 0;
+  font-size: 12px;
+}
+
+.envName {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.alignEnd {
+  align-self: flex-end;
+}
+
+/* Keeps the permission button at its own width inside a stretching column */
+.permission {
+  display: flex;
+}
+
+.result {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.details summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--accent-ink);
+}
+
+.details[open] summary {
+  margin-bottom: var(--space-2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .item.fresh {
+    animation: none;
+  }
+
+  .ruleFields {
+    transition: none;
+  }
+}

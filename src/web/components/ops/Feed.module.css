@@ -1,0 +1,251 @@
+/* Live feed, wallet activity and the pool-flow strip. Colors come from tokens.css only. */
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  background: var(--surface-1);
+}
+
+.group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.groupLabel {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.netuids {
+  width: 150px;
+}
+
+.minTao {
+  width: 92px;
+}
+
+.filterNote {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.filterError {
+  font-size: 12px;
+  color: var(--down-ink);
+}
+
+/* Status line above the rows */
+.status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px var(--space-3);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-1);
+  font-weight: 500;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--good);
+}
+
+.dotPaused {
+  background: var(--text-3);
+}
+
+.dotOff {
+  background: var(--warning);
+}
+
+.banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+  font-size: 12px;
+}
+
+.bannerText {
+  flex: 1;
+  min-width: 0;
+}
+
+.rows[data-stale] {
+  opacity: 0.6;
+  transition: opacity var(--dur) var(--ease);
+}
+
+.more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+/* A feed inside a flush card: the table runs edge to edge, the rest keeps the card padding. */
+.feedBody {
+  padding-bottom: var(--space-3);
+}
+
+.feedBody .banner,
+.feedBody .more {
+  margin-inline: var(--card-pad);
+}
+
+/* Paused snackbar: fixed at the bottom centre, out of the page flow. */
+.pausedSlot {
+  position: fixed;
+  bottom: 16px;
+  left: 50%;
+  z-index: 840;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100vw - 24px);
+}
+
+.paused {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 6px 6px 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-pop);
+  animation: paused-in 200ms var(--ease);
+}
+
+.newCount {
+  font-weight: 600;
+}
+
+@keyframes paused-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+/* Pool-flow strip */
+.flowSummary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--space-3);
+}
+
+.flowPlot {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.flowSvg {
+  display: block;
+  overflow: visible;
+}
+
+.flowSvg:focus-visible {
+  outline: none;
+}
+
+.flowSvg:focus-visible .plotFrame {
+  stroke: var(--accent);
+  stroke-width: 2px;
+}
+
+.plotFrame {
+  fill: none;
+  stroke: none;
+}
+
+.gridline {
+  stroke: var(--grid);
+  stroke-width: 1px;
+  shape-rendering: crispEdges;
+}
+
+.zeroLine {
+  stroke: var(--axis);
+  stroke-width: 1px;
+  shape-rendering: crispEdges;
+}
+
+.tick {
+  fill: var(--text-2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.barUp {
+  fill: var(--up-mark);
+}
+
+.barDown {
+  fill: var(--down-mark);
+}
+
+.hatch {
+  stroke: var(--grid);
+  stroke-width: 1.5px;
+}
+
+.colActive {
+  fill: var(--surface-2);
+}
+
+.hit {
+  fill: transparent;
+  cursor: default;
+}
+
+.swatchUp {
+  background: var(--up-mark);
+}
+
+.swatchDown {
+  background: var(--down-mark);
+}
+
+.swatchHatch {
+  background: repeating-linear-gradient(135deg, var(--grid) 0 1.5px, transparent 1.5px 4px);
+  outline: 1px solid var(--grid);
+  outline-offset: -1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .paused {
+    animation: none;
+  }
+
+  .rows[data-stale] {
+    transition: none;
+  }
+}

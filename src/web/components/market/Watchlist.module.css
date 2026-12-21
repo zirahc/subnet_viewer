@@ -1,0 +1,528 @@
+/* Watchlist page: add box with suggestions, quick-add chips, the editable list. */
+
+/* ---- Top panels: add box and quick add ----------------------------------- */
+
+.top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+@media (min-width: 1100px) {
+  .top {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--card-pad);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  background: var(--surface-1);
+}
+
+.panelTitle {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.addRow {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.combo {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.addInput :global(.input) {
+  height: 40px;
+  font-size: 14px;
+}
+
+.addButton {
+  flex: none;
+  min-height: 40px;
+}
+
+.suggest {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  max-height: 360px;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-pop);
+  list-style: none;
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 10px;
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+
+.optionActive {
+  background: var(--accent-wash);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.option[aria-disabled='true'] {
+  cursor: default;
+}
+
+.optSym {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 3px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.optText {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.optName {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.optDetail {
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.optMeta {
+  display: inline-flex;
+  flex: none;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: 12px;
+}
+
+.optTag {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.suggestEmpty {
+  padding: 10px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-height: 22px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.previewWord {
+  color: var(--text-1);
+  font-weight: 500;
+}
+
+.errors {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--down-ink);
+}
+
+/* Stays rendered while empty (a live region), so it adds no gap of its own. */
+.errors:not(:empty) {
+  margin-top: 6px;
+}
+
+.error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.errorIcon {
+  flex: none;
+  margin-top: 1px;
+  color: var(--critical);
+}
+
+.done {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.feedback {
+  display: flex;
+  flex-direction: column;
+}
+
+.doneIcon {
+  flex: none;
+  color: var(--good);
+}
+
+/* ---- Quick add ----------------------------------------------------------- */
+
+.quick {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  gap: var(--space-3) var(--space-4);
+}
+
+.quickGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.quickTitle {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.quickChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.quickChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: var(--ctl-h-sm);
+  padding: 0 10px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-1);
+  color: var(--text-1);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    border-color var(--dur) var(--ease),
+    background-color var(--dur) var(--ease);
+}
+
+.quickChip:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+
+.quickPlus {
+  flex: none;
+  color: var(--accent-ink);
+}
+
+.quickId {
+  flex: none;
+  font-weight: 600;
+}
+
+.quickName {
+  min-width: 0;
+  max-width: 14ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quickValue {
+  flex: none;
+  color: var(--text-2);
+}
+
+/* ---- Editable list ------------------------------------------------------- */
+
+.listCard {
+  container-type: inline-size;
+}
+
+.listHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+}
+
+.saveState {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.columns,
+.row {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  grid-template-areas:
+    'grip subnet actions'
+    '. market market'
+    '. note note'
+    '. threshold threshold';
+  gap: 6px var(--space-3);
+  align-items: center;
+  padding: 10px var(--card-pad);
+}
+
+.columns {
+  display: none;
+}
+
+.row {
+  position: relative;
+  border-top: 1px solid var(--border);
+  background: var(--surface-1);
+}
+
+.row:first-child {
+  border-top: 0;
+}
+
+@container (min-width: 820px) {
+  .columns,
+  .row {
+    grid-template-columns: 26px 24px minmax(150px, 1.2fr) 150px minmax(160px, 1.5fr) 150px auto;
+    grid-template-areas: 'grip pos subnet market note threshold actions';
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+
+  .columns {
+    display: grid;
+    padding-top: 0;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--text-2);
+  }
+}
+
+.colSubnet {
+  grid-area: subnet;
+}
+
+.colMarket {
+  grid-area: market;
+  text-align: right;
+}
+
+.colNote {
+  grid-area: note;
+}
+
+.colThreshold {
+  grid-area: threshold;
+}
+
+.rowDragging {
+  opacity: 0.45;
+}
+
+.dropBefore::before,
+.dropAfter::after {
+  position: absolute;
+  left: var(--card-pad);
+  right: var(--card-pad);
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  content: '';
+}
+
+.dropBefore::before {
+  top: -1px;
+}
+
+.dropAfter::after {
+  bottom: -1px;
+}
+
+.grip {
+  display: inline-flex;
+  grid-area: grip;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-3);
+  cursor: grab;
+}
+
+.grip:hover {
+  background: var(--surface-2);
+  color: var(--text-1);
+}
+
+.grip:active {
+  cursor: grabbing;
+}
+
+.pos {
+  display: none;
+  grid-area: pos;
+  font-size: 12px;
+  color: var(--text-3);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+@container (min-width: 820px) {
+  .pos {
+    display: block;
+  }
+}
+
+.subnet {
+  display: flex;
+  grid-area: subnet;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.subnetMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.market {
+  display: flex;
+  grid-area: market;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: 12px;
+}
+
+@container (min-width: 820px) {
+  .market {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+  }
+}
+
+.marketPrice {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.note {
+  grid-area: note;
+  min-width: 0;
+}
+
+.threshold {
+  display: flex;
+  grid-area: threshold;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.fieldError {
+  font-size: 12px;
+  color: var(--down-ink);
+}
+
+/* Narrow rows have no column headers: the threshold field gets its own label. */
+.thresholdLabel {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+@container (min-width: 820px) {
+  .thresholdLabel {
+    display: none;
+  }
+}
+
+.actions {
+  display: flex;
+  grid-area: actions;
+  align-items: center;
+  gap: 2px;
+}
+
+.listFoot {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+@media (forced-colors: active) {
+  .dropBefore::before,
+  .dropAfter::after {
+    background: Highlight;
+  }
+
+  .optionActive {
+    outline: 2px solid Highlight;
+  }
+}

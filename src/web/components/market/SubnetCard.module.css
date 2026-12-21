@@ -1,0 +1,465 @@
+/*
+ * Subnet card ("block"). Sections are separated by hairlines; figures use
+ * proportional digits (tabular only in the trade rows, which TxList styles).
+ */
+
+.card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  background: var(--surface-1);
+}
+
+.missing {
+  min-height: 220px;
+}
+
+/* ---- Header ---- */
+
+.head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--card-pad) var(--card-pad) 0;
+}
+
+.headRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--text-1);
+  border-radius: var(--radius-s);
+}
+
+a.title:hover {
+  text-decoration: none;
+}
+
+a.title:hover .id,
+a.title:hover .name {
+  color: var(--accent-ink);
+}
+
+.sym {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.id {
+  flex: none;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 14px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.headActions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  margin: -4px -6px -4px auto;
+}
+
+.note {
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- Price ---- */
+
+.priceBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px var(--card-pad) 0;
+}
+
+.priceRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--space-2);
+}
+
+.price {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+}
+
+.usd {
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.deltas {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.deltaWin {
+  color: var(--text-2);
+  font-weight: 400;
+}
+
+.spark {
+  margin: 2px -4px 0;
+}
+
+.range {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.rangeValue {
+  color: var(--text-1);
+}
+
+.rootNote {
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+/* ---- Stats ---- */
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px var(--space-3);
+  padding: 12px var(--card-pad);
+}
+
+.stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.statLabel {
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.statValue {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.statHint {
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+
+/* ---- Gate ---- */
+
+.gate {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 0 var(--card-pad) 12px;
+  font-size: 12px;
+}
+
+.gateMeter {
+  flex: 1;
+}
+
+.gateLabel {
+  color: var(--text-2);
+}
+
+.gateText {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 500;
+}
+
+.gateOk {
+  color: var(--good);
+}
+
+.gateWarn {
+  color: var(--warning-ink);
+}
+
+/* ---- Sections (pressure, trades) ---- */
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px var(--card-pad) 12px;
+  border-top: 1px solid var(--border);
+}
+
+.sectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 22px;
+}
+
+.sectionTitle {
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.muted {
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+/* ---- Pressure bar (thin segmented bar: 8px, rounded ends, 2px surface gap) ---- */
+
+.pressure {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pressure :global(.tt-anchor) {
+  display: flex;
+  width: 100%;
+}
+
+.pressureFigures {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.pressureWord {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.pressureBuy .pressureWord {
+  color: var(--up-ink);
+}
+
+.pressureSell .pressureWord {
+  color: var(--down-ink);
+}
+
+.pressureCount {
+  color: var(--text-2);
+  font-weight: 400;
+}
+
+.pressureBar {
+  display: flex;
+  gap: 2px;
+  width: 100%;
+  height: 8px;
+  border-radius: 4px;
+}
+
+.pressureEmpty {
+  background: var(--surface-2);
+}
+
+.pressureBuyPart,
+.pressureSellPart {
+  min-width: 2px;
+  height: 100%;
+}
+
+.pressureBuyPart {
+  background: var(--up-mark);
+}
+
+.pressureSellPart {
+  background: var(--down-mark);
+}
+
+.pressureBar > :first-child {
+  border-top-left-radius: 4px;
+  border-bottom-left-radius: 4px;
+}
+
+.pressureBar > :last-child {
+  border-top-right-radius: 4px;
+  border-bottom-right-radius: 4px;
+}
+
+.pressureBar:hover > *,
+.pressureBar:focus-visible > * {
+  filter: brightness(1.08);
+}
+
+.pressureNote {
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+/* ---- Owner ---- */
+
+.owner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px var(--space-2);
+  padding: 8px var(--card-pad);
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.ownerLabel {
+  color: var(--text-2);
+}
+
+.ownerAction {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.ownerIcon {
+  color: var(--owner-ink);
+}
+
+.ownerAge {
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+/* ---- Trades ---- */
+
+.txs {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+}
+
+.txs > .sectionHead {
+  padding: 8px var(--card-pad) 4px;
+}
+
+/* ---- Footer ---- */
+
+.foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px var(--space-4);
+  margin-top: auto;
+  padding: 8px var(--card-pad);
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.footLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 500;
+}
+
+.quote {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-left: auto;
+  color: var(--text-2);
+}
+
+.quoteSize {
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--surface-1);
+  color: var(--text-1);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color var(--dur) var(--ease);
+}
+
+.quoteSize:hover {
+  background: var(--surface-2);
+}
+
+.quoteText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (forced-colors: active) {
+  .pressureBuyPart,
+  .pressureSellPart {
+    forced-color-adjust: none;
+  }
+
+  .pressureBuyPart {
+    background: CanvasText;
+  }
+
+  .pressureSellPart {
+    background: GrayText;
+  }
+}

@@ -1,0 +1,227 @@
+/**
+ * App shell: skip link, top bar, ticker, connection and warm-up banners, the
+ * routed page inside an error boundary, toasts, the command palette and the
+ * document title ("(3) SN64 · Subnet Viewer").
+ */
+import { Component, useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
+import { Link, useLocation } from 'wouter';
+import { fmtDuration, fmtNum, fmtPct } from '../lib/format';
+import { useConnection, useNow, usePageTitle } from '../lib/hooks';
+import { routes } from '../lib/links';
+import type { ToastTone } from '../lib/notify';
+import { useStore } from '../lib/store';
+import { reconnectNow } from '../lib/stream';
+import { CommandPalette, openCommandPalette } from './CommandPalette';
+import { IconX } from './icons';
+import { TickerTape } from './TickerTape';
+import { Toasts } from './Toasts';
+import { TopBar } from './TopBar';
+import { Button, IconButton, SeverityIcon } from './ui';
+
+const APP_NAME = 'Subnet Viewer';
+/** Reconnects shorter than this stay quiet (the block pill already shows them). */
+const RECONNECT_BANNER_AFTER_MS = 8000;
+
+export function Layout({ children }: { children: ReactNode }) {
+  const [path] = useLocation();
+  const main = useRef<HTMLElement>(null);
+  const shownPath = useRef(path);
+
+  useEffect(() => {
+    if (path === shownPath.current) return;
+    shownPath.current = path;
+    window.scrollTo(0, 0);
+    // Put keyboard and screen-reader users at the start of the new page.
+    main.current?.focus({ preventScroll: true });
+  }, [path]);
+
+  return (
+    <div className="app">
+      <a
+        href="#main"
+        className="skip-link"
+        onClick={(e) => {
+          e.preventDefault();
+          main.current?.focus();
+        }}
+      >
+        Skip to content
+      </a>
+      <div className="app-head">
+        <TopBar onOpenPalette={() => openCommandPalette()} />
+        <TickerTape />
+      </div>
+      <StatusBanner />
+      <main id="main" ref={main} className="main" tabIndex={-1}>
+        <ErrorBoundary resetKey={path}>{children}</ErrorBoundary>
+      </main>
+      <Toasts />
+      <CommandPalette />
+      <TitleSync />
+    </div>
+  );
+}
+
+function TitleSync() {
+  const page = usePageTitle();
+  const unread = useStore((s) => s.unreadAlerts);
+  useEffect(() => {
+    const base = page ? `${page} · ${APP_NAME}` : APP_NAME;
+    document.title = unread > 0 ? `(${unread > 99 ? '99+' : unread}) ${base}` : base;
+  }, [page, unread]);
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Banners
+// ---------------------------------------------------------------------------
+
+/** Connection problems are announced (alert / status); informational notices are not. */
+const BANNER_ROLE: Partial<Record<ToastTone, 'alert' | 'status'>> = { critical: 'alert', error: 'alert', warning: 'status' };
+
+function Banner({ tone, children, actions }: { tone: ToastTone; children: ReactNode; actions?: ReactNode }) {
+  return (
+    <div className={`banner banner-${tone}`} role={BANNER_ROLE[tone]}>
+      <SeverityIcon severity={tone} />
+      <div className="banner-text">{children}</div>
+      {actions && <div className="banner-actions">{actions}</div>}
+    </div>
+  );
+}
+
+/** The single most important connection or warm-up notice, if any. */
+function StatusBanner() {
+  const { conn, connSince, retryAt, boot, bootError } = useConnection();
+  const status = useStore((s) => s.status);
+  const [warmupHidden, setWarmupHidden] = useState(false);
+  const now = useNow(1000);
+
+  if (boot === 'error' && bootError) {
+    return (
+      <Banner
+        tone="critical"
+        actions={
+          <Button size="sm" onClick={reconnectNow}>
+            Retry now
+          </Button>
+        }
+      >
+        <strong>Could not load data.</strong> {bootError}
+        {retryAt !== null && retryAt > now && <span aria-hidden="true"> Retrying in {fmtDuration(retryAt - now)}.</span>}
+      </Banner>
+    );
+  }
+  if (conn === 'offline') {
+    return (
+      <Banner tone="warning">
+        <strong>You are offline.</strong> Prices and transactions resume when the connection is back.
+      </Banner>
+    );
+  }
+  if (conn === 'reconnecting' && now - connSince > RECONNECT_BANNER_AFTER_MS) {
+    return (
+      <Banner
+        tone="warning"
+        actions={
+          <Button size="sm" onClick={reconnectNow}>
+            Retry now
+          </Button>
+        }
+      >
+        <strong>Live updates paused.</strong> Reconnecting to the server
+        {/* The countdown ticks every second: keep it out of the live region's announcements. */}
+        <span aria-hidden="true">{retryAt !== null && retryAt > now ? ` in ${fmtDuration(retryAt - now)}.` : '…'}</span>
+      </Banner>
+    );
+  }
+  if (conn === 'live' && status !== null && !status.chain.connected) {
+    return (
+      <Banner tone="warning">
+        <strong>The server lost its chain connection.</strong> Prices and transactions may be stale until it reconnects.
+      </Banner>
+    );
+  }
+  const backfilling = status?.indexer.backfilling === true;
+  const historyPending = status !== null && !status.market.historyReady;
+  if (!warmupHidden && (backfilling || historyPending)) {
+    return (
+      <Banner
+        tone="info"
+        actions={<IconButton size="sm" label="Hide this notice" icon={<IconX size={14} />} onClick={() => setWarmupHidden(true)} />}
+      >
+        <strong>Warming up.</strong>
+        {backfilling && status && <> Indexing recent blocks, {fmtNum(status.indexer.backfillRemaining)} to go.</>}
+        {historyPending && status && <> Building price history ({fmtPct(status.market.historyProgress, { decimals: 0 })}); charts and changes fill in as it completes.</>}
+      </Banner>
+    );
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Error boundary
+// ---------------------------------------------------------------------------
+
+interface BoundaryProps {
+  /** A change (the route) clears the error. */
+  resetKey: string;
+  children: ReactNode;
+}
+
+interface BoundaryState {
+  error: Error | null;
+  key: string;
+}
+
+class ErrorBoundary extends Component<BoundaryProps, BoundaryState> {
+  override state: BoundaryState = { error: null, key: this.props.resetKey };
+
+  static getDerivedStateFromError(error: unknown): Partial<BoundaryState> {
+    return { error: error instanceof Error ? error : new Error(String(error)) };
+  }
+
+  static getDerivedStateFromProps(props: BoundaryProps, state: BoundaryState): Partial<BoundaryState> | null {
+    return props.resetKey === state.key ? null : { key: props.resetKey, error: null };
+  }
+
+  override render(): ReactNode {
+    const { error } = this.state;
+    if (!error) return this.props.children;
+    return <PageError error={error} onRetry={() => this.setState({ error: null })} />;
+  }
+}
+
+const CHUNK_ERROR = /dynamically imported module|Importing a module script failed|Unable to preload/i;
+
+function PageError({ error, onRetry }: { error: Error; onRetry: () => void }) {
+  const stale = CHUNK_ERROR.test(error.message);
+  return (
+    <div className="page">
+      <div className="page-error" role="alert">
+        <SeverityIcon severity="error" size={20} />
+        <h1 className="page-title">{stale ? 'A newer version is available' : 'This page failed to render'}</h1>
+        <p className="t-muted">
+          {stale ? 'The app was updated since this tab was opened. Reload to get the latest version.' : error.message || 'Unexpected error.'}
+        </p>
+        <div className="cluster">
+          {stale ? (
+            <Button variant="primary" onClick={() => window.location.reload()}>
+              Reload
+            </Button>
+          ) : (
+            <>
+              <Button variant="primary" onClick={onRetry}>
+                Try again
+              </Button>
+              <Button onClick={() => window.location.reload()}>Reload page</Button>
+            </>
+          )}
+          <Link href={routes.dashboard} className="btn btn-ghost">
+            Go to the dashboard
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+}

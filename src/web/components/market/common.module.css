@@ -1,0 +1,105 @@
+/* Shared pieces of the market views (bits.tsx). Colors come from tokens.css only. */
+
+.starOn {
+  color: var(--accent-ink);
+}
+
+.starOn[aria-pressed="true"] {
+  background: transparent;
+}
+
+.starOn:hover:not(:disabled) {
+  color: var(--accent-ink);
+}
+
+/* Filter chips: a pressed chip reads as selected through the check and the wash, not color alone. */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--ctl-h-sm);
+  padding: 0 10px 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 13px;
+  background: var(--surface-1);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease),
+    color var(--dur) var(--ease);
+}
+
+.chip:hover {
+  color: var(--text-1);
+  border-color: var(--axis);
+}
+
+.chip[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+}
+
+.chipCheck {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--surface-1);
+}
+
+.chip[aria-pressed="true"] .chipCheck {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--text-on-fill);
+}
+
+/* Undo snackbar: fixed at the bottom centre, out of the page flow. */
+.undoSlot {
+  position: fixed;
+  bottom: 16px;
+  left: 50%;
+  z-index: 850;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100vw - 24px);
+}
+
+.undo {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px 6px 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-pop);
+  animation: undo-in 200ms var(--ease);
+}
+
+.undoText {
+  min-width: 0;
+}
+
+@keyframes undo-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@media (max-width: 560px) {
+  .undoSlot {
+    bottom: 8px;
+  }
+
+  .undo {
+    font-size: 12px;
+  }
+}

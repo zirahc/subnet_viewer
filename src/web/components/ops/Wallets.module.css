@@ -1,0 +1,413 @@
+/* Wallets list, wallet page and the import dialog. Colors come from tokens.css only. */
+
+.sectionHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.sectionTitle {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.count {
+  margin-left: 6px;
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+/* Add form */
+.addForm {
+  display: grid;
+  grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr) auto auto;
+  align-items: start;
+  gap: var(--space-3) var(--space-4);
+}
+
+.addForm .addressInput {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.addToggle,
+.addSubmit {
+  margin-top: 20px;
+}
+
+@media (max-width: 860px) {
+  .addForm {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .addToggle,
+  .addSubmit {
+    margin-top: 0;
+  }
+}
+
+/* Wallet card */
+.cardTitle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.labelText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.unlabeled {
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.labelInput {
+  width: min(240px, 100%);
+}
+
+.addrLine {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.walletBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 132px;
+}
+
+.valueRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px var(--space-3);
+}
+
+.value {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: var(--space-2) var(--space-3);
+  font-size: 12px;
+}
+
+.fact {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.factLabel {
+  color: var(--text-2);
+}
+
+.factValue {
+  color: var(--text-1);
+  font-weight: 500;
+}
+
+.flowWords {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+
+/* Top positions: inline bars next to their values (the numbers are the data). */
+.positions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.position {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 44px;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 12px;
+}
+
+.positionName {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.shareTrack {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.shareFill {
+  display: block;
+  height: 100%;
+  border-radius: 0 2px 2px 0;
+  background: var(--series-1);
+}
+
+.positionValue,
+.positionShare {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.positionShare {
+  color: var(--text-2);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.cardError {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+/* Import dialog */
+.textarea {
+  display: block;
+  width: 100%;
+  min-height: 140px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-s);
+  background: var(--surface-1);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-wash);
+}
+
+.importTools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.preview {
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+}
+
+.note {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.fileInput {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Wallet page */
+.hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3) var(--space-6);
+}
+
+.heroMain {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.heroSub {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.identity {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.avatar {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-m);
+  border: 1px solid var(--border);
+  object-fit: cover;
+  background: var(--surface-2);
+}
+
+.identityText {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.identityLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 12px;
+}
+
+/* Both explorer links wrap to the next line together */
+.explorerLinks {
+  display: inline-flex;
+  gap: var(--space-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.identityRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.activityFilters {
+  padding-inline: var(--card-pad);
+}
+
+/* Inside the card the filter row needs no box of its own. */
+.activityFilters > :first-child {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+@media (max-width: 1100px) {
+  .columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.sortButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: inherit;
+  white-space: nowrap;
+}
+
+.sortButton:hover {
+  color: var(--text-1);
+}
+
+.hotkeyName {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* Exposure bars (ranked horizontal bars, one hue) */
+.bars {
+  position: relative;
+  width: 100%;
+}
+
+.barsSvg {
+  display: block;
+  overflow: visible;
+}
+
+.barsSvg:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-s);
+}
+
+.barFill {
+  fill: var(--series-1);
+}
+
+.barOther {
+  fill: var(--series-other);
+}
+
+.barTrackActive {
+  fill: var(--surface-2);
+}
+
+.barLabel {
+  fill: var(--text-1);
+  font-size: 12px;
+}
+
+.barValue {
+  fill: var(--text-2);
+  font-size: 12px;
+}
+
+.barHit {
+  fill: transparent;
+}

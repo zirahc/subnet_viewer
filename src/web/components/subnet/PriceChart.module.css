@@ -1,0 +1,100 @@
+/* Price chart: canvas host, hover tooltip, legend keys. Colors from tokens.css only. */
+
+.frame {
+  --chart-h: 380px;
+}
+
+@media (max-width: 720px) {
+  .frame {
+    --chart-h: 300px;
+  }
+}
+
+.chart {
+  position: relative;
+  height: var(--chart-h);
+  border-radius: var(--radius-s);
+}
+
+.canvas {
+  position: absolute;
+  inset: 0;
+}
+
+.placeholder {
+  display: grid;
+  place-items: center;
+  min-height: var(--chart-h);
+}
+
+.tip {
+  position: absolute;
+  top: 8px;
+  z-index: 3;
+  min-width: 168px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-pop);
+  font-size: 12px;
+  line-height: 1.4;
+  pointer-events: none;
+  transform: translateX(14px);
+}
+
+.tipFlip {
+  transform: translateX(calc(-100% - 14px));
+}
+
+.tipTime {
+  margin-bottom: 4px;
+  color: var(--text-2);
+}
+
+.tipRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.tipLabel {
+  color: var(--text-2);
+}
+
+.tipValue {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.candleKey {
+  flex: none;
+  width: 8px;
+  height: 12px;
+  border-radius: 2px;
+}
+
+.candleUp {
+  border: 1.5px solid var(--up-mark);
+  background: var(--up-wash);
+}
+
+.candleDown {
+  background: var(--down-mark);
+}
+
+.swUp {
+  background: var(--up-mark);
+}
+
+.swDown {
+  background: var(--down-mark);
+}
+
+.tableNote {
+  padding: 8px var(--card-pad);
+  font-size: 12px;
+  color: var(--text-2);
+}
