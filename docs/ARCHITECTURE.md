@@ -64,10 +64,14 @@ src/server/chain/snapshot.ts        takeSnapshot / takeLightSnapshot / fetchPric
 src/server/chain/parseBlock.ts      block → TxRecord[] + ChainNotice[]
 src/server/chain/quote.ts           offline Balancer quotes + chain simSwap quotes
 src/server/chain/accounts.ts        portfolios, identities, validators, owner stake
+src/server/chain/validators.ts      scanValidators: every permit holder on the network
+src/server/chain/holders.ts         scanHolders: every coldkey's stake per subnet (raw SCALE delegate decode)
 src/server/services/market.ts       MarketService
 src/server/services/indexer.ts      Indexer
 src/server/services/configStore.ts  ConfigStore
 src/server/services/alerts.ts       AlertEngine
+src/server/services/validators.ts   ValidatorService (scan schedule, registry, served list)
+src/server/services/holders.ts      HolderService (scan schedule, served top holders)
 src/server/services/notifier.ts     Notifier (done)
 src/server/http/app.ts              express app + routes
 src/server/http/sse.ts              SSE hub (done)
@@ -151,6 +155,8 @@ candles(netuid INTEGER, t INTEGER, o REAL, h REAL, l REAL, c REAL, tao_in REAL, 
   index: (t)
 alerts(id INTEGER PRIMARY KEY AUTOINCREMENT, ts, block, kind, severity, netuid, address, title, body, tx_id, read INTEGER DEFAULT 0)
 settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)      -- 'config' → AppConfig JSON; alert cooldown state
+validators(hotkey TEXT PRIMARY KEY, coldkey, first_seen, baseline, last_seen, last_block, data TEXT) WITHOUT ROWID
+  index: (last_seen)                                     -- schema v4, see services/validators.ts
 ```
 
 **Methods:**
@@ -163,7 +169,7 @@ settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)      -- 'config' → AppConf
 | Config | `getSetting(key)`, `setSetting(key, json)` |
 | Alerts | `insertAlert`; `listAlerts(limit, beforeId?)`; `markAlertsRead(ids \| 'all')`; `unreadCount()`; `clearAlerts()`; `recentTxAlerts(sinceTs)` → `{ userId, txId, kind }` (restart dedupe) |
 
-Meta keys include `lastBlock`, `indexFromTs`, `indexGaps` (JSON list of skipped block ranges) and `candlesCompactedTo` (the compaction frontier, an hour boundary).
+Meta keys include `lastBlock`, `indexFromBlock` / `indexFromTs` (where the contiguous index starts), `indexGaps` (JSON list of skipped block ranges), `candlesCompactedTo` (the compaction frontier, an hour boundary), and `validatorsScannedAt` / `validatorsBlock` (the latest validator scan). Validators: `recordValidators(rows, seenAt, block, baseline)`, `validatorsSeenSince(ts)`, `pruneValidators(beforeTs)`.
 
 ### services/market.ts: `class MarketService`
 - `constructor(chain, db, bus, cfg)`; `start()`.
@@ -183,17 +189,39 @@ Meta keys include `lastBlock`, `indexFromTs`, `indexGaps` (JSON list of skipped 
 - **Candle compaction** (`services/compaction.ts`, hourly, first run 2 min after start). 5-minute candles older than 8 days (from the hour boundary) are merged into one row per subnet and hour: `t` of the hour's last row, `o` first, `c` last, `h` max, `l` min, reserves (`tao_in`, `alpha_in`, `alpha_out`), `cum_vol`, `cum_flow` and `mcap` from the last row that has them, buy/sell TAO and counts summed (or the index's counts for that hour, when more complete). Each batch of 2 hours is one transaction, with a yield to the event loop between batches; the frontier is stored in meta `candlesCompactedTo`, so a pass resumes after a restart and a second pass is a no-op. Readers need no change: `candlesAtOrBefore`, `highLowSince`, `closesSince` and the 1h/4h/1d aggregates give the same answers before and after.
 - **`status`.**
 
+### chain/validators.ts and services/validators.ts: validators
+
+- **`scanValidators(api, price)`** reads every subnet at the finalized head: `getSelectiveMetagraph(netuid, [52 hotkeys, 53 coldkeys, 57 validatorPermit, 61 dividends, 66 blockAtRegistration, 69 totalStake])` at concurrency 4. It then reads `TotalHotkeyAlpha` for each permitted (hotkey, netuid) and for (hotkey, root), `ParentKeys` for each permit, `Delegates` (take) and `IdentitiesV2` of the owner coldkeys. That is about 3 s and 985 hotkeys on 142 subnets (December 2026). A subnet that cannot be read after a retry fails the whole scan, because a partial scan would make its validators look gone.
+- **Stake.** The metagraph's stake fields are stake *weight*: a child hotkey inherits weight from its parents, so summing them counts the same TAO many times over. A validator's `stakeTao` is its own: `TotalHotkeyAlpha(hk, 0)` plus its own alpha on each permitted subnet at spot. The weight and the number of parents are kept per subnet.
+- **`ValidatorService`.** Scans once the chain is ready and the market has a snapshot, then every 30 minutes; a failure is retried after 2 minutes. Each scan upserts the registry in one transaction: a new hotkey gets `first_seen` = the scan's block time; `baseline` = 1 when no scan happened within the window before (the first scan, or after a long pause), because then nobody can be told apart as new. Rows not seen for 30 days are pruned.
+- **Served list** (`GET /api/validators`, `ValidatorsPayload`): every row last seen within 12 hours of the latest scan, by stake. `active` = seen by the latest scan. `firstSeenAt` = `first_seen` unless the row is baseline; a baseline row is dated by its earliest permitted UID's registration when that falls within the window, else null. The list is rebuilt once per scan and loaded from the database on start.
+
+### chain/holders.ts and services/holders.ts: holders
+
+- **`scanHolders(api, owners)`** reads at the finalized head (see C_accounts.md §5). First `DelegateInfoRuntimeApi_get_delegates` through `state.call`, decoded by hand (`decodeDelegates`; the codec decode of the 5.6 MB answer needs about 230 MB of heap, the hand decoder about 70 MB, and leftover bytes throw), which gives each nominator's alpha per subnet exactly. Then `TotalHotkeyAlpha.entriesPaged` (1,000 per page) for hotkeys that are not delegates, credited to `Owner(hotkey)` (cached 24 h, read with `owner.multi` in batches of 1,000). Last, the `IdentitiesV2` names of the listed coldkeys only. About 35–40 s for about 246,000 positions on 139 subnets; coverage of each subnet's staked alpha is at least 99.999% (December 2026).
+- **`HolderLedger`** sums positions per (subnet, coldkey) in rao and keeps the 1,000 largest per subnet (`HOLDERS_KEPT`), with the count and total of all holders. `protocolLabel(coldkey)` names known protocol accounts (burn, lending, limit orders, crowdloan, the subtensor pallet) and labels any other `modl` account "Protocol account".
+- **`HolderService`.** First scan 1 minute after the chain is ready and the market has a snapshot, then every 30 minutes; a failure is retried after 3 minutes, and the last good tally stays served. Nothing is stored in the database.
+- **Served list** (`GET /api/subnets/:netuid/holders?limit`, `HoldersPayload`): the `limit` largest (default 100, at most 1,000) with their share of the subnet's staked alpha; `scannedAt` is null until the first scan.
+
 ### services/indexer.ts: `class Indexer`
 - `constructor(chain, db, bus, market, cfg)`; `start()`.
 - **Fast feed.** On `head`, parse only the newest best block (drop stale ones; one in flight at a time) with `final=false`, then emit `txs` (`final: false`).
 - **Final feed.** On `finalized`, catch up sequentially from `meta.lastBlock + 1` to the finalized number. Use `chain.withHistory` so the archive covers anything pruned. For each block: insert txs, store `meta.lastBlock`, emit `txs` (`final: true`) and `notices`. Errors are retried with backoff and never skip a block silently. A block that fails 5 times is logged and skipped, and the skip is recorded in meta.
 - **Start.** If `lastBlock` is missing or older than `finalized − backfillBlocks`, start from `finalized − backfillBlocks`. Live blocks stay real-time during the backfill: process the backfill from the oldest block forward with concurrency 4 for fetching and in-order commits, while the fast feed keeps running.
 - **Retention.** Prune txs older than `txRetentionDays` every hour.
+- **History.** The index should reach `hours` back.
+  - Setting `history` (`{ hours }`), changed by any signed-in user with `PUT /api/history`: one of `HISTORY_HOURS_OPTIONS` (2, 6, 12, 24, 72, 168) within `txRetentionDays`; default `backfillBlocks / 300`.
+  - Every 15 s, while the final feed is caught up, older blocks are read below `meta.indexFromBlock`, newest first, in batches of 4, as background archive reads (`withHistory(…, { background: true })`, which wait for foreground ones).
+  - Each committed block moves `indexFromBlock` / `indexFromTs` down. Its rows go to the bus as `history`, which only refreshes candle trade counters: no SSE, no alerts.
+  - A block that cannot be read is recorded as a gap (`addSkipBelow`) and retried with the other gaps. A rate limit ends the pass; an unreachable archive pauses it for 10 minutes with a `problem` in status.
+  - At start the resume window is the longer of `backfillBlocks` and the history period, so a restart within the period catches up instead of starting over. A shorter period deletes nothing.
+  - Progress (`HistoryStatus`: period, options, reach, blocks left, rate per minute, state) is in `status.indexer.history`.
 - **`status`.**
 
 ### services/configStore.ts: `class ConfigStore`
 - `get(): AppConfig`.
 - `replace(input: unknown): AppConfig` validates and normalizes a whole AppConfig. It clamps numbers, de-duplicates the watchlist, validates SS58 addresses and caps list sizes. It throws a `ValidationError` with a message on bad input, persists the result and emits `config`.
+- **Notes** (`AppConfig.notes`, `SubnetNote { id, netuid, text, createdAt, updatedAt }`). Text is cleaned by `cleanNoteText`: line breaks are kept, other control characters dropped, the text trimmed and cut to `NOTE_MAX_CHARS` (1,000 code points). Empty notes are dropped and duplicate ids replaced. The server always returns `notes`; a PUT without the field keeps the stored notes, so a client that does not know about notes cannot erase them.
 - **Defaults on an empty DB:**
   - watchlist from `DEFAULT_WATCHLIST`, or `[64, 51, 4, 8, 120, 3]` when unset; wallets from `DEFAULT_WALLETS`.
   - largeTx: `{ enabled: true, scope: 'watchlist', minTao: 25, minPoolPct: 0.005, push: true }`; whaleTao: 50.
@@ -225,7 +253,7 @@ Meta keys include `lastBlock`, `indexFromTs`, `indexGaps` (JSON list of skipped 
 
 **Middleware and serving:**
 - Basic auth (when `APP_PASSWORD` is set) on everything except `GET /api/health`.
-- JSON body limit of 256 kb.
+- JSON body limit of 1 MB (room for a full config with 200 notes of 1,000 characters).
 - Static SPA from `cfg.webDir`, with an `index.html` fallback for non-`/api` GET routes. Assets are cached immutable; `index.html` is served with `no-cache`.
 - Security headers: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, and a CSP that allows self, data: images and https: images (subnet logos).
 - Errors are returned as `{ error: string }` with a proper status code. Logging: an `HttpError` of 500 or more is an answer the code chose (503 not connected, loading or busy: debug; 502 a chain read failed: warn), logged without a stack; any other error is logged at error with its stack.
@@ -242,6 +270,8 @@ Meta keys include `lastBlock`, `indexFromTs`, `indexGaps` (JSON list of skipped 
 | GET | /api/network | `NetworkInfo \| null` |
 | GET | /api/subnets | `SubnetSummary[]` (sorted by netuid; ETag per snapshot, 304 on revalidation) |
 | GET | /api/subnets/:netuid | `SubnetDetail` (validators, owner stake, split: cached 60 s) |
+| GET | /api/validators | `ValidatorsPayload` (every validator seen within 12 h of the latest scan; ETag per scan, 304 on revalidation) |
+| GET | /api/subnets/:netuid/holders?limit | `HoldersPayload` (the `limit` largest holders, default 100, at most 1,000; 404 for an unknown subnet) |
 | GET | /api/subnets/:netuid/candles?tf=5m\|1h\|4h\|1d&from&to | `Candle[]` |
 | GET | /api/subnets/:netuid/quote?side=buy\|sell&amount=N | `Quote` |
 | GET | /api/compare?netuids=1,2,3&range=24h\|7d\|30d | `CompareSeries[]` |
@@ -250,6 +280,7 @@ Meta keys include `lastBlock`, `indexFromTs`, `indexGaps` (JSON list of skipped 
 | GET | /api/accounts/:address | `AccountDetail` (cached 30 s) |
 | GET | /api/config | `AppConfig`: the user's own, or the guest default |
 | PUT | /api/config | user: `AppConfig` (body: full AppConfig; 400 on validation error) |
+| PUT | /api/history | user: body `HistoryRequest { hours }`, returns `HistoryStatus`; 400 unless hours is one of `status.indexer.history.options`. One setting for the whole server |
 | GET | /api/alerts?limit&before | user: `AlertRecord[]` (own alerts only) |
 | POST | /api/alerts/read | user: body `{ ids: number[] } \| { all: true }`, returns `{ unread }` |
 | DELETE | /api/alerts | user: `{ ok: true }` (own alerts only) |
@@ -298,7 +329,7 @@ Decided by the owner (do not change): no mandatory site password; guests browse 
   - All limits are in memory and reset on restart.
   - password checks on the password-change and delete routes count as sign-in failures.
   - SSE: at most 10 connections per IP and 500 in total; over that, 429.
-- **Limits per account** (`ConfigLimits`): watchlist 64, wallets 50, price levels 50. `MAX_USERS` (default 1000, 0 to 1,000,000) caps accounts; `SIGNUP_OPEN=false` closes sign-up. User ids are never reused, so per-user alert state cannot carry over to a new account.
+- **Limits per account** (`ConfigLimits`): watchlist 64, wallets 50, price levels 50, notes 200. `MAX_USERS` (default 1000, 0 to 1,000,000) caps accounts; `SIGNUP_OPEN=false` closes sign-up. User ids are never reused, so per-user alert state cannot carry over to a new account.
 - **Retention.** Alerts are kept 90 days and at most 2,000 per user, pruned hourly together with expired sessions.
 - **Upgrade from the single-user version.** Migration v2 deletes the old alerts. The old settings key `config` is no longer read; to keep that setup, export it (Settings → Backup) before upgrading and import it after signing up.
 - **Guests.** `GET /api/config` and the bootstrap return the guest default (built from `DEFAULT_WATCHLIST` and `DEFAULT_WALLETS`). The web keeps a guest's own copy in localStorage. Guests get no alerts.
@@ -352,14 +383,15 @@ Decided by the owner (do not change): no mandatory site password; guests browse 
 
 | Route | Page | Contents |
 |---|---|---|
-| `/` | Dashboard | KPI row; a grid of watchlist subnet cards (each card shows the summary plus live transactions); a whale tape panel |
+| `/` | Dashboard | KPI row; a grid of watchlist subnet cards (each card shows the summary, live transactions and a notes section); a whale tape panel |
 | `/watchlist` | Watchlist | add netuids (supports `1, 4, 8-12`), search by name, reorder, notes, per-subnet threshold, remove |
 | `/subnets` | Explorer | sortable and filterable table of all subnets; heatmap (treemap) view; "Emission race" view (gate distance around rank 48) |
-| `/subnet/:netuid` | Subnet detail | hero price; KPI row; price chart with a flow pane; tabs for Transactions, Validators, Owner, Emissions, Slippage |
+| `/validators` | Validators | every permit holder: key figures (with a permit now, new, lost permit, permits), search by name / hotkey / coldkey / subnet number, New and Permit-now filters, sortable table; a row opens its permits per subnet |
+| `/subnet/:netuid` | Subnet detail | hero price; KPI row; price chart with a flow pane; tabs for Transactions, Holders (Stakers on root), Validators, Owner, Emissions, Slippage; the subnet's notes under the chart |
 | `/feed` | Live feed | global transaction tape with filters, pause and CSV export |
 | `/wallets` and `/wallet/:address` | Wallets | tracked wallets and owner wallets; portfolio and activity |
 | `/alerts` | Alerts | history, rules editor, price levels, channel status and test |
-| `/settings` | Settings | theme, colors, currency, density, export/import config, server status |
+| `/settings` | Settings | theme, colors, currency, density, export/import config, activity-history period and fill progress, server status |
 
 **Global UI.** A top bar with the brand, navigation, a command-palette trigger (Ctrl/⌘+K: jump to a subnet by number or name, or open an address), a live block and connection pill, TAO/USD, an alerts bell with an unread count, and a theme toggle. Under it, a ticker tape of the watchlist prices; it is static when `prefers-reduced-motion` is set. Toasts show alerts.
 

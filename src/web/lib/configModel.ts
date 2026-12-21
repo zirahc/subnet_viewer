@@ -8,7 +8,7 @@
  * - Extras and merge: what a guest's browser config has that an account lacks,
  *   and the union of the two (account order first).
  */
-import type { AlertScope, AppConfig, ConfigLimits, PriceLevelRule, TrackedWallet, WatchItem } from '../../shared/types';
+import type { AlertScope, AppConfig, ConfigLimits, PriceLevelRule, SubnetNote, TrackedWallet, WatchItem } from '../../shared/types';
 import { fmtNum } from './format';
 
 // ---------------------------------------------------------------------------
@@ -39,6 +39,10 @@ function isLevel(v: unknown): v is PriceLevelRule {
     isBool(v.once) &&
     isBool(v.enabled)
   );
+}
+
+function isNote(v: unknown): v is SubnetNote {
+  return isObject(v) && typeof v.id === 'string' && v.id !== '' && isNetuid(v.netuid) && typeof v.text === 'string' && isNum(v.createdAt) && isNum(v.updatedAt);
 }
 
 /** Every alert section with each field the app reads, by type. */
@@ -96,8 +100,16 @@ export function isAppConfig(v: unknown): v is AppConfig {
     Array.isArray(v.wallets) &&
     v.wallets.every(isWallet) &&
     isAlerts(v.alerts) &&
+    (v.notes === undefined || (Array.isArray(v.notes) && v.notes.every(isNote))) &&
     isNum(v.updatedAt)
   );
+}
+
+const NO_NOTES: readonly SubnetNote[] = Object.freeze([]);
+
+/** The config's notes (none in configs saved before notes existed). */
+export function notesOf(c: AppConfig | null): readonly SubnetNote[] {
+  return c?.notes ?? NO_NOTES;
 }
 
 /** A stored config (JSON text), or null when it is absent, not JSON or not shape-valid. */
@@ -117,14 +129,15 @@ export function parseStoredConfig(raw: string | null): AppConfig | null {
 
 export type LimitKind = keyof ConfigLimits;
 
-export const LIMIT_KINDS: readonly LimitKind[] = ['watchlist', 'wallets', 'priceLevels'];
+export const LIMIT_KINDS: readonly LimitKind[] = ['watchlist', 'wallets', 'priceLevels', 'notes'];
 
 /** Used until the server says otherwise (the documented server defaults). */
-export const DEFAULT_LIMITS: Readonly<ConfigLimits> = Object.freeze({ watchlist: 64, wallets: 50, priceLevels: 50 });
+export const DEFAULT_LIMITS: Readonly<ConfigLimits> = Object.freeze({ watchlist: 64, wallets: 50, priceLevels: 50, notes: 200 });
 
 export function listSize(c: AppConfig, kind: LimitKind): number {
   if (kind === 'watchlist') return c.watchlist.length;
   if (kind === 'wallets') return c.wallets.length;
+  if (kind === 'notes') return notesOf(c).length;
   return c.alerts.priceLevels.length;
 }
 
@@ -144,6 +157,7 @@ const LIMIT_COPY: Record<LimitKind, { title: string; noun: string; holds: string
   watchlist: { title: 'Watchlist is full', noun: 'subnets', holds: 'The watchlist holds up to', fix: 'Remove one to add another.' },
   wallets: { title: 'Wallet list is full', noun: 'wallets', holds: 'You can track up to', fix: 'Stop tracking one to add another.' },
   priceLevels: { title: 'Price levels are full', noun: 'price levels', holds: 'You can have up to', fix: 'Delete one to add another.' },
+  notes: { title: 'Notes are full', noun: 'notes', holds: 'You can keep up to', fix: 'Delete one to write another.' },
 };
 
 /** "The watchlist holds up to 64 subnets. Remove one to add another." (or "…, so 2 more fit." while some room is left). */
@@ -189,6 +203,7 @@ export function overLimit(config: AppConfig, limits: ConfigLimits | null): Limit
 export interface ConfigExtras {
   subnets: readonly WatchItem[];
   wallets: readonly TrackedWallet[];
+  notes: readonly SubnetNote[];
 }
 
 /** Items of `items` whose key is not in `have`, in order, each key once. */
@@ -204,24 +219,28 @@ function missing<T, K>(have: readonly T[], items: readonly T[], key: (item: T) =
   return out;
 }
 
-/** Watched subnets and tracked wallets of `from` that `into` lacks, in `from`'s order. */
-export function configExtras(into: AppConfig, from: { watchlist: readonly WatchItem[]; wallets: readonly TrackedWallet[] }): ConfigExtras {
+/** Watched subnets, tracked wallets and notes of `from` that `into` lacks, in `from`'s order. */
+export function configExtras(
+  into: AppConfig,
+  from: { watchlist: readonly WatchItem[]; wallets: readonly TrackedWallet[]; notes?: readonly SubnetNote[] },
+): ConfigExtras {
   return {
     subnets: missing(into.watchlist, from.watchlist, (w) => w.netuid),
     wallets: missing(into.wallets, from.wallets, (w) => w.address),
+    notes: missing(notesOf(into), from.notes ?? [], (n) => n.id),
   };
 }
 
 export function hasExtras(extras: ConfigExtras): boolean {
-  return extras.subnets.length > 0 || extras.wallets.length > 0;
+  return extras.subnets.length > 0 || extras.wallets.length > 0 || extras.notes.length > 0;
 }
 
 export interface MergeResult {
   /** `into` itself when nothing was added. */
   config: AppConfig;
-  added: { subnets: number; wallets: number };
+  added: { subnets: number; wallets: number; notes: number };
   /** Extras left out because the list was full. */
-  skipped: { subnets: number; wallets: number };
+  skipped: { subnets: number; wallets: number; notes: number };
 }
 
 /**
@@ -230,21 +249,35 @@ export interface MergeResult {
  * switches), as many as its limits allow.
  */
 export function mergeExtras(into: AppConfig, extras: ConfigExtras, limits: ConfigLimits | null): MergeResult {
-  const fresh = configExtras(into, { watchlist: extras.subnets, wallets: extras.wallets });
+  const fresh = configExtras(into, { watchlist: extras.subnets, wallets: extras.wallets, notes: extras.notes });
   const subnets = fresh.subnets.slice(0, roomLeft(into, limits, 'watchlist'));
   const wallets = fresh.wallets.slice(0, roomLeft(into, limits, 'wallets'));
-  const changed = subnets.length > 0 || wallets.length > 0;
+  const notes = fresh.notes.slice(0, roomLeft(into, limits, 'notes'));
+  const changed = subnets.length > 0 || wallets.length > 0 || notes.length > 0;
   return {
-    config: changed ? { ...into, watchlist: [...into.watchlist, ...subnets], wallets: [...into.wallets, ...wallets] } : into,
-    added: { subnets: subnets.length, wallets: wallets.length },
-    skipped: { subnets: fresh.subnets.length - subnets.length, wallets: fresh.wallets.length - wallets.length },
+    config: changed
+      ? {
+          ...into,
+          watchlist: [...into.watchlist, ...subnets],
+          wallets: [...into.wallets, ...wallets],
+          notes: [...notesOf(into), ...notes],
+        }
+      : into,
+    added: { subnets: subnets.length, wallets: wallets.length, notes: notes.length },
+    skipped: {
+      subnets: fresh.subnets.length - subnets.length,
+      wallets: fresh.wallets.length - wallets.length,
+      notes: fresh.notes.length - notes.length,
+    },
   };
 }
 
-/** "3 subnets and 1 wallet", "2 subnets", "1 wallet" (empty when both are 0). */
-export function countsText(subnets: number, wallets: number): string {
+/** "3 subnets, 1 wallet and 2 notes", "2 subnets", "1 wallet" (empty when all are 0). */
+export function countsText(subnets: number, wallets: number, notes = 0): string {
   const parts: string[] = [];
   if (subnets > 0) parts.push(`${fmtNum(subnets)} ${subnets === 1 ? 'subnet' : 'subnets'}`);
   if (wallets > 0) parts.push(`${fmtNum(wallets)} ${wallets === 1 ? 'wallet' : 'wallets'}`);
-  return parts.join(' and ');
+  if (notes > 0) parts.push(`${fmtNum(notes)} ${notes === 1 ? 'note' : 'notes'}`);
+  if (parts.length <= 1) return parts.join('');
+  return `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
 }

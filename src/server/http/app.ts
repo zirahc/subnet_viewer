@@ -2,15 +2,17 @@ import fs from 'node:fs';
 import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
 import express, { type ErrorRequestHandler, type Express, type NextFunction, type Request, type RequestHandler, type Response } from 'express';
-import type { BootstrapPayload, ServerStatus, SubnetSummary, Timeframe } from '../../shared/types.js';
+import type { BootstrapPayload, HistoryStatus, ServerStatus, SubnetSummary, Timeframe, ValidatorsPayload } from '../../shared/types.js';
 import type { ChainClient } from '../chain/client.js';
 import type { ServerConfig } from '../config.js';
 import type { Db } from '../db.js';
 import { createLogger } from '../log.js';
 import { ValidationError, type ConfigStore } from '../services/configStore.js';
+import { HOLDERS_DEFAULT_LIMIT, type HolderService } from '../services/holders.js';
 import type { CompareRange, MarketService } from '../services/market.js';
 import { LinkError } from '../services/telegramLink.js';
 import { AccountError, type UserStore } from '../services/users.js';
+import type { ValidatorService } from '../services/validators.js';
 import { accountInfo, accountRouter, type AccountDeps } from './accountRoutes.js';
 import { basicAuth } from './auth.js';
 import { compressJson, latestRepresentation, sendRepresentation, sendText } from './compress.js';
@@ -37,11 +39,13 @@ import type { SseHub } from './sse.js';
 
 const log = createLogger('http');
 
-const JSON_LIMIT = '256kb';
+/** Request bodies: a whole config with 200 notes of 1,000 characters fits. */
+const JSON_LIMIT = '1mb';
 const TX_PAGE = { max: 500, default: 100 };
 const TX_CSV = { max: 10_000, default: 10_000 };
 const ALERT_PAGE_MAX = 1_000;
 const MAX_COMPARE = 8;
+const HOLDERS_MAX_LIMIT = 1_000;
 const MAX_QUOTE_AMOUNT = 1e9;
 /** Latest accepted chart time (ms): year 2100. */
 const MAX_TS = 4_102_444_800_000;
@@ -91,6 +95,10 @@ export interface AppDeps {
     'getSummaries' | 'getSummary' | 'getNetwork' | 'getSnapshot' | 'getCandles' | 'compare' | 'quote' | 'ownerMap' | 'price' | 'pool'
   >;
   config: Pick<ConfigStore, 'get' | 'guestDefault' | 'replace' | 'validate' | 'create' | 'delete'>;
+  validators: Pick<ValidatorService, 'payload'>;
+  holders: Pick<HolderService, 'payload'>;
+  /** How far back the transaction index reaches (the indexer); throws ValidationError for an unknown period. */
+  history: { setHistoryHours(hours: number): HistoryStatus };
   users: AccountDeps['users'] & Pick<UserStore, 'resolveSession'>;
   telegram: AccountDeps['telegram'];
   notifier: AccountDeps['notifier'];
@@ -148,6 +156,8 @@ function apiRouter(deps: AppDeps): express.Router {
   const details = new DetailService(deps.chain, market, db, inflight);
   // the subnet list changes once per market snapshot: serialized and compressed once, then revalidated
   const subnetList = latestRepresentation((_list: SubnetSummary[]) => String(market.getSnapshot()?.block ?? 0));
+  // the validator list changes once per scan (every 30 minutes)
+  const validatorList = latestRepresentation((p: ValidatorsPayload) => `v${p.block ?? 0}-${p.scannedAt ?? 0}`);
   const r = express.Router();
 
   r.use((_req, res, next) => {
@@ -188,8 +198,20 @@ function apiRouter(deps: AppDeps): express.Router {
     await sendRepresentation(req, res, subnetList(market.getSummaries()));
   });
 
+  r.get('/validators', async (req, res) => {
+    await sendRepresentation(req, res, validatorList(deps.validators.payload()));
+  });
+
   r.get('/subnets/:netuid', async (req, res) => {
     res.json(await details.subnet(parseNetuid(routeParam(req, 'netuid'))));
+  });
+
+  r.get('/subnets/:netuid/holders', (req, res) => {
+    const netuid = parseNetuid(routeParam(req, 'netuid'));
+    const raw = queryParam(req, 'limit');
+    const limit = raw === undefined ? HOLDERS_DEFAULT_LIMIT : parseIntParam(raw, 'limit', 1, HOLDERS_MAX_LIMIT);
+    details.summary(netuid);
+    res.json(deps.holders.payload(netuid, limit));
   });
 
   r.get('/subnets/:netuid/candles', (req, res) => {
@@ -246,6 +268,14 @@ function apiRouter(deps: AppDeps): express.Router {
   r.put('/config', (req, res) => {
     const user = requireUser(req);
     res.json(config.replace(user.id, req.body));
+  });
+
+  // one setting for the whole server: any signed-in user may change it
+  r.put('/history', (req, res) => {
+    requireUser(req);
+    const hours = bodyObject(req).hours;
+    if (typeof hours !== 'number' || !Number.isFinite(hours)) throw badRequest('hours must be a number');
+    res.json(deps.history.setHistoryHours(hours));
   });
 
   r.get('/alerts', (req, res) => {

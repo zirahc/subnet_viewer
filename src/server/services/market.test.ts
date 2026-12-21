@@ -590,6 +590,7 @@ function snapshotRow(over: Partial<SubnetSnapshotRow> = {}): SubnetSnapshotRow {
     alphaInjected: 0.5,
     emittedAlphaValuePerDay: 360,
     pendingAlphaEmission: 10,
+    burnRate: 0.41,
     stakerApr: 0.278,
     gate: {
       rawEmaPrice: 0.049,
@@ -624,6 +625,7 @@ describe('buildSummary', () => {
       marketCap: 348_993,
       circMarketCap: 130_143,
       taoEmissionPerDay: 255.6,
+      burnRate: 0.41,
       impact: row.impactPct,
       shortInterestAlpha: null,
       borrowRateBps: null,
@@ -641,7 +643,7 @@ describe('buildSummary', () => {
         'emissionEnabled', 'tempo', 'nextEpochBlock', 'price', 'priceUsd', 'emaPrice', 'fastEmaPrice', 'taoIn', 'alphaIn', 'alphaOut',
         'alphaStaked', 'protocolAlpha', 'alphaBurned', 'alphaCirculating', 'feePct', 'marketCap', 'circMarketCap', 'fdv', 'poolTvlTao',
         'exitLiquidityTao', 'rootStakeTao', 'emissionShare', 'taoEmissionPerDay', 'chainBuyTaoPerDay', 'emittedAlphaValuePerDay',
-        'stakerApr', 'gate', 'flow', 'impact', 'shortInterestAlpha', 'borrowRateBps', 'windows', 'spark24h', 'lastTradeAt', 'updatedBlock',
+        'burnRate', 'stakerApr', 'gate', 'flow', 'impact', 'shortInterestAlpha', 'borrowRateBps', 'windows', 'spark24h', 'lastTradeAt', 'updatedBlock',
       ].sort(),
     );
   });

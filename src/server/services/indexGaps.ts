@@ -102,6 +102,34 @@ export function addSkip(gaps: readonly IndexGap[], block: number, info: { afterT
   return capGaps([...gaps.filter((g) => g.to < block || g.from > block), gap].sort((a, b) => a.from - b.from));
 }
 
+/**
+ * The history fill (which walks down from the start of the index) skipped `block`:
+ * extends the gap it opened just above when that one is still open downward, else
+ * opens a new one. `beforeTs` is the time of the indexed block above it.
+ */
+export function addSkipBelow(gaps: readonly IndexGap[], block: number, info: { beforeTs: number | null; reason: string; now: number }): IndexGap[] {
+  const reason = info.reason.slice(0, REASON_MAX);
+  const i = gaps.findIndex((g) => g.from === block + 1 && g.afterTs === null);
+  if (i >= 0) return gaps.map((g, j) => (j === i ? { ...g, from: block, reason } : g));
+  const gap: IndexGap = {
+    from: block,
+    to: block,
+    afterTs: null,
+    beforeTs: info.beforeTs,
+    since: info.now,
+    attempts: 0,
+    retryAt: info.now + RETRY_FIRST_MS,
+    reason,
+  };
+  return capGaps([...gaps.filter((g) => g.to < block || g.from > block), gap].sort((a, b) => a.from - b.from));
+}
+
+/** The history fill committed `block` at `ts`: a gap starting just above it now has a known start time. */
+export function closeGapsBelow(gaps: readonly IndexGap[], block: number, ts: number): IndexGap[] {
+  if (!gaps.some((g) => g.from === block + 1 && g.afterTs === null)) return gaps as IndexGap[];
+  return gaps.map((g) => (g.from === block + 1 && g.afterTs === null ? { ...g, afterTs: ts } : g));
+}
+
 /** The final feed committed `block` at `ts`: open gaps below it end there. */
 export function closeGaps(gaps: readonly IndexGap[], block: number, ts: number): IndexGap[] {
   if (!gaps.some((g) => g.beforeTs === null && g.to < block)) return gaps as IndexGap[];

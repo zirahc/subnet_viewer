@@ -1,0 +1,111 @@
+/* Validators page: key figures, the validator table and its per-subnet detail. */
+
+.tiles {
+  display: grid;
+  /* two per row on phones */
+  grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr));
+  gap: var(--space-4) var(--space-5);
+  padding: var(--card-pad);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  background: var(--surface-1);
+}
+
+.nameCell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.rank {
+  flex: none;
+  min-width: 2.5ch;
+  color: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.expand {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: none;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.expand:hover {
+  background: var(--surface-2);
+  color: var(--text-1);
+}
+
+.inactive td {
+  color: var(--text-2);
+}
+
+.detailRow > td {
+  padding: 0;
+  background: var(--surface-2);
+}
+
+.detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  /* stays under the sticky column while the table scrolls sideways */
+  position: sticky;
+  left: 0;
+  max-width: min(100%, 100vw - 48px);
+  padding: var(--space-3) var(--space-4);
+}
+
+.detailHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  font-size: 12px;
+}
+
+.detailHead a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hotkey {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  word-break: break-all;
+}
+
+/* the scroll-shadow covers take the detail row's surface, not the card's */
+.detail .subnetsWrap {
+  --tbl-bg: var(--surface-2);
+}
+
+.subnets {
+  width: auto;
+  min-width: min(640px, 100%);
+}
+
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-2);
+}

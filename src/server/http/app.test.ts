@@ -14,10 +14,11 @@ import type {
   ServerStatus,
   SubnetSummary,
   TxRecord,
+  ValidatorsPayload,
 } from '../../shared/types.js';
 import type { MarketSnapshot } from '../chain/snapshot.js';
 import { Db, type NewAlert } from '../db.js';
-import { ConfigStore } from '../services/configStore.js';
+import { ConfigStore, ValidationError } from '../services/configStore.js';
 import type { Destination } from '../services/notifier.js';
 import { LinkError } from '../services/telegramLink.js';
 import { UserStore } from '../services/users.js';
@@ -68,6 +69,12 @@ interface State {
   summaries: SubnetSummary[];
   /** Quotes wait for this while set. */
   quoteGate: Promise<void> | null;
+  /** What validators.payload returns. */
+  validators: ValidatorsPayload;
+  /** holders.payload calls: [netuid, limit]. */
+  holderCalls: Array<[number, number]>;
+  /** Periods passed to history.setHistoryHours. */
+  historyHours: number[];
 }
 
 interface Options {
@@ -96,7 +103,15 @@ interface Server {
 /** The app on a random port with a fresh in-memory database, accounts and rate limits. */
 async function serve(opts: Options = {}): Promise<Server> {
   const summary = { netuid: 64 } as SubnetSummary;
-  const state: State = { snapshot: null, txsError: null, summaries: [summary], quoteGate: null };
+  const state: State = {
+    snapshot: null,
+    txsError: null,
+    summaries: [summary],
+    quoteGate: null,
+    validators: { scannedAt: null, block: null, windowHours: 12, scanEveryMinutes: 30, validators: [] },
+    holderCalls: [],
+    historyHours: [],
+  };
   const appPassword = opts.appPassword ?? null;
   const db = new Db(':memory:');
   const config = new ConfigStore(db, { emit: () => undefined }, { defaultWatchlist: [64], defaultWallets: [] });
@@ -142,6 +157,20 @@ async function serve(opts: Options = {}): Promise<Server> {
       pool: () => null,
     },
     config,
+    validators: { payload: () => state.validators },
+    holders: {
+      payload: (netuid: number, limit?: number) => {
+        state.holderCalls.push([netuid, limit ?? -1]);
+        return { netuid, scannedAt: 1, block: 2, scanEveryMinutes: 30, holderCount: 0, totalAlpha: 0, holders: [], maxListed: 1_000 };
+      },
+    },
+    history: {
+      setHistoryHours: (hours: number) => {
+        if (![2, 24].includes(hours)) throw new ValidationError('hours must be one of 2, 24');
+        state.historyHours.push(hours);
+        return { hours, options: [2, 24], targetTs: 0, fromTs: null, remainingBlocks: 0, state: 'idle' as const, waitingFor: null, rate: null, problem: null };
+      },
+    },
     users,
     telegram: {
       available: false,
@@ -277,7 +306,7 @@ describe('createApp', () => {
     expect(invalid.status).toBe(400);
     expect(await invalid.json()).toEqual({ error: 'watchlist[0].netuid must be an integer from 0 to 65535' });
     expect((await put('{')).status).toBe(400);
-    const huge = await put(JSON.stringify({ watchlist: [{ netuid: 1, note: 'x'.repeat(300_000) }] }));
+    const huge = await put(JSON.stringify({ watchlist: [{ netuid: 1, note: 'x'.repeat(1_100_000) }] }));
     expect(huge.status).toBe(413);
     expect(((await huge.json()) as { error: string }).error).toContain('larger than');
     const tooMany = await put(JSON.stringify({ watchlist: Array.from({ length: 65 }, (_, netuid) => ({ netuid })) }));
@@ -356,7 +385,7 @@ describe('accounts', () => {
     expect((await guest.call<AccountInfo>('GET', '/api/auth/me')).body).toEqual({
       user: null,
       signupOpen: true,
-      limits: { watchlist: 64, wallets: 50, priceLevels: 50 },
+      limits: { watchlist: 64, wallets: 50, priceLevels: 50, notes: 200 },
       password: { minLength: 8, maxLength: 128 },
     });
     const userRoutes: Array<[string, string]> = [
@@ -715,6 +744,71 @@ describe('caching and compression', () => {
     const next = await raw(`${s.url}/api/subnets`, { 'If-None-Match': etag });
     expect(next.status).toBe(200);
     expect(next.headers.etag).toMatch(/^"4322-/);
+  });
+
+  it('serves a subnet\'s holders, with a bounded limit, for known subnets only', async () => {
+    const s0 = s;
+    s0.state.holderCalls.length = 0;
+    const res = await fetch(`${s0.url}/api/subnets/64/holders`);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { netuid: number }).netuid).toBe(64);
+    expect((await fetch(`${s0.url}/api/subnets/64/holders?limit=500`)).status).toBe(200);
+    expect((await fetch(`${s0.url}/api/subnets/64/holders?limit=5000`)).status).toBe(400);
+    expect((await fetch(`${s0.url}/api/subnets/99/holders`)).status).toBe(404);
+    expect(s0.state.holderCalls).toEqual([
+      [64, 100],
+      [64, 500],
+    ]);
+  });
+
+  it('lets signed-in users set the history period', async () => {
+    const guest = new Browser(s.url);
+    expect((await guest.call('PUT', '/api/history', { hours: 24 })).status).toBe(401);
+    const alice = new Browser(s.url);
+    expect((await alice.signUp('historian')).status).toBe(201);
+    const set = await alice.call<{ hours: number }>('PUT', '/api/history', { hours: 24 });
+    expect(set.status).toBe(200);
+    expect(set.body.hours).toBe(24);
+    const bad = await alice.call<{ error: string }>('PUT', '/api/history', { hours: 5 });
+    expect(bad.status).toBe(400);
+    expect(bad.body.error).toBe('hours must be one of 2, 24');
+    expect((await alice.call('PUT', '/api/history', { hours: '24' })).status).toBe(400);
+    expect(s.state.historyHours).toEqual([24]);
+  });
+
+  it('serves the validator list with an ETag per scan', async () => {
+    const empty = await raw(`${s.url}/api/validators`);
+    expect(empty.status).toBe(200);
+    expect(JSON.parse(empty.body.toString())).toEqual(s.state.validators);
+    expect(empty.headers.etag).toMatch(/^"v0-0-/);
+
+    const scanned: ValidatorsPayload = {
+      scannedAt: 1_700_000_000_000,
+      block: 7_000_000,
+      windowHours: 12,
+      scanEveryMinutes: 30,
+      validators: [
+        {
+          hotkey: '5Hot',
+          coldkey: '5Cold',
+          name: 'v',
+          take: 0.18,
+          rootStakeTao: 10,
+          stakeTao: 12,
+          subnets: [{ netuid: 64, uid: 1, stake: 40, stakeWeight: 90, parents: 2, dividends: 0.5, registeredBlock: 1 }],
+          active: true,
+          firstSeenAt: null,
+          lastSeenAt: 1_700_000_000_000,
+        },
+      ],
+    };
+    s.state.validators = scanned;
+    const first = await raw(`${s.url}/api/validators`, { 'If-None-Match': empty.headers.etag ?? '' });
+    expect(first.status).toBe(200);
+    expect(JSON.parse(first.body.toString())).toEqual(scanned);
+    const etag = first.headers.etag ?? '';
+    expect(etag).toMatch(/^"v7000000-1700000000000-/);
+    expect((await raw(`${s.url}/api/validators`, { 'If-None-Match': etag })).status).toBe(304);
   });
 
   it('sends the subnet list gzip or br compressed, decoding to the same JSON', async () => {

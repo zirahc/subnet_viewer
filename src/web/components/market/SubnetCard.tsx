@@ -1,6 +1,7 @@
 /**
  * The subnet "block": live price, 24h trend, market stats, emission gate,
- * buy/sell pressure, owner activity, the latest trades and quick actions.
+ * buy/sell pressure, owner activity, the latest trades, the user's notes and
+ * quick actions.
  *
  * Built for ~20 live cards: the card itself only re-renders when its summary
  * changes (each market snapshot); the price parts subscribe to their own tick
@@ -20,6 +21,7 @@ import { useLivePrice, useStore, useTaoUsd } from '../../lib/store';
 import type { AppState } from '../../lib/store';
 import { Address } from '../Address';
 import { IconAlertTriangle, IconArrowRight, IconCheckCircle, IconCrown, IconExternal, IconRefresh } from '../icons';
+import { NotePad } from '../notes/NotePad';
 import { Sparkline } from '../Sparkline';
 import { TxList } from '../TxList';
 import { Age, Button, cx, Delta, EmptyState, Flash, Loading, Meter, Segmented } from '../ui';
@@ -51,6 +53,7 @@ export const SubnetCard = memo(function SubnetCard({ netuid, note }: SubnetCardP
       {!root && <CardGate gate={s.gate} />}
       {!root && <CardPressure s={s} />}
       <CardActivity s={s} />
+      <NotePad netuid={netuid} variant="card" />
       <CardFooter s={s} />
     </article>
   );

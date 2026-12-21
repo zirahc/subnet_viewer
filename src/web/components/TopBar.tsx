@@ -30,6 +30,7 @@ import {
   IconSliders,
   IconStar,
   IconSun,
+  IconUsers,
   IconWallet,
 } from './icons';
 import { Age, Button, cx, EmptyState, Flash, IconButton, Kbd, Loading, SeverityIcon, Tooltip } from './ui';
@@ -45,6 +46,7 @@ const NAV: readonly NavItem[] = [
   { href: routes.dashboard, label: 'Dashboard', icon: IconGrid, match: (p) => p === '/' },
   { href: routes.watchlist, label: 'Watchlist', icon: IconStar, match: (p) => p.startsWith('/watchlist') },
   { href: routes.explorer, label: 'Explorer', icon: IconList, match: (p) => p.startsWith('/subnets') || p.startsWith('/subnet/') },
+  { href: routes.validators, label: 'Validators', icon: IconUsers, match: (p) => p.startsWith('/validators') },
   { href: routes.feed, label: 'Feed', icon: IconActivity, match: (p) => p.startsWith('/feed') },
   { href: routes.wallets, label: 'Wallets', icon: IconWallet, match: (p) => p.startsWith('/wallet') },
   { href: routes.alerts, label: 'Alerts', icon: IconBell, match: (p) => p.startsWith('/alerts') },

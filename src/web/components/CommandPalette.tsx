@@ -35,6 +35,7 @@ import {
   IconStar,
   IconSun,
   IconTrash,
+  IconUsers,
   IconWallet,
 } from './icons';
 import { cx, Delta, Dialog, Kbd } from './ui';
@@ -292,6 +293,7 @@ const PAGES: readonly PageDef[] = [
   { id: 'dashboard', label: 'Dashboard', href: routes.dashboard, icon: IconGrid, keywords: 'home overview market cap' },
   { id: 'watchlist', label: 'Watchlist', href: routes.watchlist, icon: IconStar, keywords: 'favorites favourites tracked subnets' },
   { id: 'explorer', label: 'Subnet explorer', href: routes.explorer, icon: IconList, keywords: 'all subnets table screener compare' },
+  { id: 'validators', label: 'Validators', href: routes.validators, icon: IconUsers, keywords: 'validator hotkeys permits delegates stake take new' },
   { id: 'feed', label: 'Live feed', href: routes.feed, icon: IconActivity, keywords: 'transactions trades whales large buys sells' },
   { id: 'wallets', label: 'Wallets', href: routes.wallets, icon: IconWallet, keywords: 'coldkeys tracked owners accounts' },
   { id: 'alerts', label: 'Alerts', href: routes.alerts, icon: IconBell, keywords: 'notifications rules telegram discord' },

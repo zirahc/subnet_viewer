@@ -495,6 +495,7 @@ export function buildSummary(row: SubnetSnapshotRow, x: SummaryExtras): SubnetSu
     taoEmissionPerDay: row.taoEmissionPerDay,
     chainBuyTaoPerDay: row.chainBuyTaoPerDay,
     emittedAlphaValuePerDay: row.emittedAlphaValuePerDay,
+    burnRate: row.burnRate,
     stakerApr: row.stakerApr,
     gate: row.gate
       ? {
@@ -650,6 +651,8 @@ export class MarketService {
       this.#bus.on('txs', (e) => {
         if (e.final) this.#onFinalTxs(e.txs);
       }),
+      // older blocks filled in by the indexer's history fill
+      this.#bus.on('history', (e) => this.#onFinalTxs(e.txs)),
     );
     const prune = setInterval(() => this.#pruneCandles(), PRUNE_EVERY_MS);
     prune.unref();

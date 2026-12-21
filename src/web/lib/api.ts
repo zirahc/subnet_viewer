@@ -16,6 +16,8 @@ import type {
   ChannelSettings,
   ChannelSettingsUpdate,
   CompareSeries,
+  HistoryStatus,
+  HoldersPayload,
   NetworkInfo,
   Quote,
   ServerStatus,
@@ -27,6 +29,7 @@ import type {
   Timeframe,
   TxPage,
   TxQuery,
+  ValidatorsPayload,
 } from '../../shared/types';
 
 export class ApiError extends Error {
@@ -191,6 +194,14 @@ export const api = {
   txs: (q: TxQuery = {}, opts?: RequestOptions) => get<TxPage>(`/api/txs${txQueryString(q)}`, opts),
   /** URL of the CSV export for the same filters (limit <= 10,000), for an <a download>. */
   txsCsvUrl: (q: TxQuery = {}): string => `/api/txs.csv${txQueryString(q)}`,
+
+  /** Every validator that held a permit within the window of the latest chain scan. */
+  validators: (opts?: RequestOptions) => get<ValidatorsPayload>('/api/validators', opts),
+  /** A subnet's largest holders from the latest holder scan (limit 1-1,000, default 100). */
+  holders: (netuid: number, q: { limit?: number } = {}, opts?: RequestOptions) =>
+    get<HoldersPayload>(`/api/subnets/${netuid}/holders${queryString(q)}`, opts),
+  /** How far back the transaction index reaches (signed-in users; one of status.indexer.history.options). */
+  setHistory: (hours: number, opts?: RequestOptions) => request<HistoryStatus>('PUT', '/api/history', { hours }, opts),
 
   account: (address: string, opts?: RequestOptions) => get<AccountDetail>(`/api/accounts/${encodeURIComponent(address)}`, opts),
 

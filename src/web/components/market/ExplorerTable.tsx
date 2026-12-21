@@ -26,6 +26,7 @@ interface Column {
 }
 
 const COLUMNS: readonly Column[] = [
+  { key: 'ageDays', label: 'Age', title: 'Days since registration', numeric: true },
   { key: 'price', label: 'Price', title: 'Price in TAO per alpha', numeric: true },
   { key: 'change1h', label: '1h', title: 'Price change, 1 hour', numeric: true },
   { key: 'change24h', label: '24h', title: 'Price change, 24 hours', numeric: true },
@@ -37,9 +38,14 @@ const COLUMNS: readonly Column[] = [
   { key: 'netFlow24h', label: 'Net flow 24h', title: 'Net TAO staked in minus unstaked out, 24 hours', numeric: true },
   { key: 'emissionShare', label: 'Emission', title: 'Share of network emission', numeric: true },
   { key: 'taoPerDay', label: 'τ/day', title: 'TAO emitted to the subnet per day', numeric: true },
+  {
+    key: 'burnRate',
+    label: 'Burn',
+    title: 'Burn rate: share of the alpha emission burned or recycled instead of paid out (burn and recycle slots plus miner emission withheld by the owner)',
+    numeric: true,
+  },
   { key: 'stakerApr', label: 'APR', title: 'Staker APR', numeric: true },
   { key: 'momentum', label: 'Momentum', title: 'Price versus its EMA (above 0: price above the moving average)', numeric: true },
-  { key: 'ageDays', label: 'Age', title: 'Days since registration', numeric: true },
 ];
 
 const ARIA_SORT = { asc: 'ascending', desc: 'descending' } as const;
@@ -91,7 +97,8 @@ export function ExplorerTable({
   );
 }
 
-function SortButton({
+/** A sortable column header's button: label and the sort direction icon. */
+export function SortButton({
   label,
   title,
   active,
@@ -134,6 +141,7 @@ const TableRow = memo(function TableRow({
           <StateBadge s={r.summary} />
         </span>
       </td>
+      <td className="num">{fmtNum(r.ageDays, { decimals: 0 })}d</td>
       <td className="num">{market(fmtPrice(r.price, { unit: true }))}</td>
       <td className="num">{market(<Delta value={r.change1h} decimals={1} />)}</td>
       <td className="num">{market(<Delta value={r.change24h} decimals={1} />)}</td>
@@ -147,9 +155,9 @@ const TableRow = memo(function TableRow({
       </td>
       <td className="num">{market(fmtPct(r.emissionShare, { decimals: 2 }))}</td>
       <td className="num">{market(fmtTao(r.taoPerDay, { compact: true }))}</td>
+      <td className="num">{market(fmtPct(r.burnRate, { decimals: 1 }))}</td>
       <td className="num">{market(fmtPct(r.stakerApr, { decimals: 1 }))}</td>
       <td className="num">{market(<Delta value={r.momentum} decimals={1} arrow={false} />)}</td>
-      <td className="num">{fmtNum(r.ageDays, { decimals: 0 })}d</td>
     </tr>
   );
 });

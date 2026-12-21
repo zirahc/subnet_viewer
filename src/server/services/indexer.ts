@@ -1,15 +1,18 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import type { ServerStatus } from '../../shared/types.js';
+import { BLOCK_TIME_MS, BLOCKS_PER_HOUR, HISTORY_HOURS_OPTIONS, type HistoryStatus, type ServerStatus } from '../../shared/types.js';
 import type { Bus, BusEvents } from '../bus.js';
 import { isPrunedStateError, isRateLimitError, rateLimitRetryMs, type AtBlock, type ChainClient } from '../chain/client.js';
 import { parseBlock, type ParseContext, type ParsedBlock } from '../chain/parseBlock.js';
 import type { ServerConfig } from '../config.js';
 import { META, type Db, type TxCoverage } from '../db.js';
 import { createLogger, errMsg } from '../log.js';
+import { ValidationError } from './configStore.js';
 import {
   INDEX_GAPS_META,
   addSkip,
+  addSkipBelow,
   closeGaps,
+  closeGapsBelow,
   deferGap,
   fillGapBlock,
   gapInfo,
@@ -49,6 +52,15 @@ const SKIP_WARN_EVERY_MS = 60_000;
 /** Consecutive fast-feed failures before they are reported (single misses are normal, see below). */
 const FAST_FAILURES_REPORTED = 10;
 const DAY = 86_400_000;
+const HOUR = 3_600_000;
+/** Settings key of the requested history period: { hours }. */
+export const HISTORY_SETTING = 'history';
+/** The history fill (older blocks, newest first) is resumed this often. */
+const HISTORY_EVERY_MS = 15_000;
+/** After the archive node could not serve an old block, the fill waits this long. */
+const HISTORY_PAUSE_MS = 10 * 60_000;
+/** The fill rate in the status is measured over this long. */
+const RATE_WINDOW_MS = 5 * 60_000;
 
 export type IndexerConfig = Pick<ServerConfig, 'backfillBlocks' | 'txRetentionDays'>;
 type Chain = Pick<ChainClient, 'api' | 'ready' | 'withHistory' | 'archive' | 'status' | 'atBlock' | 'archiveCooldownMs' | 'learnVersions'>;
@@ -60,6 +72,16 @@ export interface ParseContextSource {
 }
 
 type Fetched = { kind: 'block'; block: ParsedBlock } | { kind: 'skip'; reason: string } | { kind: 'stopped' };
+/** An older block for the history fill: also 'limited' (rate limited: pause the pass) and 'unavailable' (no archive). */
+type OldFetched = Fetched | { kind: 'limited' } | { kind: 'unavailable'; reason: string };
+
+/** Periods a server with `retentionDays` of transactions accepts (hours), plus its configured default. */
+export function historyOptions(retentionDays: number, defaultHours: number): number[] {
+  const max = retentionDays * 24;
+  const out = new Set(HISTORY_HOURS_OPTIONS.filter((h) => h <= max));
+  if (defaultHours > 0 && defaultHours <= max) out.add(defaultHours);
+  return [...out].sort((a, b) => a - b);
+}
 
 /**
  * Transaction index.
@@ -80,6 +102,13 @@ type Fetched = { kind: 'block'; block: ParsedBlock } | { kind: 'skip'; reason: s
  *   and the archive is not cooling down. A filled block emits 'txs' and 'notices' like
  *   a final one. Window statistics treat a window that reaches into a gap as indexed
  *   only since the gap (see indexGaps.coveredSince).
+ * - History: the index should reach `hours` back (setting 'history', changed with
+ *   setHistoryHours; default BACKFILL_BLOCKS). While the final feed is caught up, older
+ *   blocks are indexed from the start of the index downward, newest first, as background
+ *   archive reads; each one moves meta indexFromBlock / indexFromTs down. Their rows go
+ *   to the bus as 'history' (candle counters), not as 'txs': they are neither sent to
+ *   browsers nor turned into alerts. A restart after downtime shorter than the period
+ *   catches up from where it stopped.
  */
 export class Indexer {
   readonly #chain: Chain;
@@ -119,6 +148,17 @@ export class Indexer {
   #lastTs: number | null = null;
   #gapPass: Promise<number> | null = null;
 
+  /** Requested history period, hours (a fraction when it comes from BACKFILL_BLOCKS). */
+  #historyHours: number;
+  #historyPass: Promise<void> | null = null;
+  #historyPausedUntil = 0;
+  #historyProblem: string | null = null;
+  /** First block and time of the contiguous index (cached meta indexFromBlock / indexFromTs). */
+  #fromBlock: number | null = null;
+  #fromTs: number | null = null;
+  /** Blocks the history fill committed lately: [time, count]. */
+  #filled: Array<[number, number]> = [];
+
   /** api.at with the runtime versions ChainClient knows. */
   readonly #at: AtBlock = (api, hash, n) => this.#chain.atBlock(hash, n, api);
 
@@ -128,6 +168,7 @@ export class Indexer {
     this.#bus = bus;
     this.#market = market;
     this.#cfg = cfg;
+    this.#historyHours = this.#storedHistoryHours();
   }
 
   start(): void {
@@ -143,7 +184,9 @@ export class Indexer {
       if (this.#gaps.length > 0) this.#track(this.retryGaps());
     }, GAP_RETRY_EVERY_MS);
     gaps.unref();
-    this.#timers.push(prune, gaps);
+    const history = setInterval(() => this.#kickHistory(), HISTORY_EVERY_MS);
+    history.unref();
+    this.#timers.push(prune, gaps, history);
   }
 
   /** Stops both feeds; nothing is written after this resolves. */
@@ -152,7 +195,12 @@ export class Indexer {
     this.#ac.abort();
     for (const off of this.#unsubs.splice(0)) off();
     for (const t of this.#timers.splice(0)) clearInterval(t);
-    const pending = [...this.#inflight, ...(this.#finalLoop ? [this.#finalLoop] : []), ...(this.#gapPass ? [this.#gapPass] : [])];
+    const pending = [
+      ...this.#inflight,
+      ...(this.#finalLoop ? [this.#finalLoop] : []),
+      ...(this.#gapPass ? [this.#gapPass] : []),
+      ...(this.#historyPass ? [this.#historyPass] : []),
+    ];
     const timeout = new AbortController();
     await Promise.race([Promise.allSettled(pending), delay(STOP_WAIT_MS, undefined, { signal: timeout.signal }).catch(() => undefined)]);
     timeout.abort();
@@ -173,6 +221,7 @@ export class Indexer {
       txCount: cov.count,
       gaps: gapInfo(this.#gaps).slice(0, GAPS_REPORTED),
       skippedBlocks: missingBlocks(this.#gaps),
+      history: this.historyStatus(),
     };
   }
 
@@ -306,11 +355,14 @@ export class Indexer {
     if (this.#stopped) return false;
     const finalized = this.#target;
     const start = Math.max(1, finalized - this.#cfg.backfillBlocks);
+    // after downtime within the history period, catch up from where it stopped
+    const window = Math.max(this.#cfg.backfillBlocks, this.#historyBlocks());
+    const resumeFrom = Math.max(1, finalized - window);
     const savedRaw = this.#db.getMeta(META.lastBlock);
     const saved = savedRaw === null ? null : Number.parseInt(savedRaw, 10);
-    if (saved === null || !Number.isFinite(saved) || saved < start - 1) {
+    if (saved === null || !Number.isFinite(saved) || saved < resumeFrom - 1) {
       if (saved !== null && Number.isFinite(saved)) {
-        log.warn(`blocks #${saved + 1}..#${start - 1} were missed while offline (more than BACKFILL_BLOCKS=${this.#cfg.backfillBlocks}); not indexed`);
+        log.warn(`blocks #${saved + 1}..#${start - 1} were missed while offline (longer than the ${fmtHours(window / BLOCKS_PER_HOUR)} history); not indexed`);
         this.#db.setMeta(META.lastGap, JSON.stringify({ from: saved + 1, to: start - 1, at: Date.now() }));
       }
       this.#lastBlock = start - 1;
@@ -434,9 +486,16 @@ export class Indexer {
     this.#db.transaction(() => {
       this.#db.replaceBlockTxs(n, b.txs);
       this.#db.setMeta(META.lastBlock, n);
-      if (this.#coverageReset) this.#db.setMeta(META.indexFromTs, b.ts);
+      if (this.#coverageReset) {
+        this.#db.setMeta(META.indexFromTs, b.ts);
+        this.#db.setMeta(META.indexFromBlock, n);
+      }
       if (gaps !== this.#gaps) this.#db.setMeta(INDEX_GAPS_META, serializeGaps(gaps));
     });
+    if (this.#coverageReset) {
+      this.#fromBlock = n;
+      this.#fromTs = b.ts;
+    }
     this.#gaps = gaps;
     this.#coverageReset = false;
     this.#lastBlock = n;
@@ -503,6 +562,212 @@ export class Indexer {
   }
 
   // -------------------------------------------------------------------------
+  // History: older blocks, down to the requested period
+  // -------------------------------------------------------------------------
+
+  /** Periods this server accepts, hours. */
+  historyOptions(): number[] {
+    return historyOptions(this.#cfg.txRetentionDays, this.#cfg.backfillBlocks / BLOCKS_PER_HOUR);
+  }
+
+  /**
+   * Sets how far back the index reaches (one of historyOptions()), stores it and starts
+   * filling older blocks. Lowering it deletes nothing. Throws ValidationError otherwise.
+   */
+  setHistoryHours(hours: number): HistoryStatus {
+    const options = this.historyOptions();
+    if (!options.includes(hours)) throw new ValidationError(`hours must be one of ${options.join(', ')}`);
+    if (hours !== this.#historyHours) log.info(`history period set to ${fmtHours(hours)} (was ${fmtHours(this.#historyHours)})`);
+    this.#historyHours = hours;
+    this.#db.setSetting(HISTORY_SETTING, { hours });
+    this.#historyPausedUntil = 0;
+    this.#historyProblem = null;
+    this.#kickHistory();
+    return this.historyStatus();
+  }
+
+  historyStatus(now = Date.now()): HistoryStatus {
+    const want = this.#historyWant();
+    const from = this.#initialized ? this.#indexFrom() : this.#fromBlock;
+    const remaining = want === null || from === null ? 0 : Math.max(0, from - want);
+    const state = remaining === 0 ? 'idle' : this.#historyPass !== null ? 'filling' : 'waiting';
+    return {
+      hours: this.#historyHours,
+      options: this.historyOptions(),
+      targetTs: now - Math.round(this.#historyHours * HOUR),
+      fromTs: this.#fromTs ?? metaNumber(this.#db.getMeta(META.indexFromTs)),
+      remainingBlocks: remaining,
+      state,
+      waitingFor: state !== 'waiting' ? null : this.#initialized && this.#chain.ready && this.#caughtUp() ? 'archive' : 'live',
+      rate: this.#fillRate(now),
+      problem: remaining > 0 ? this.#historyProblem : null,
+    };
+  }
+
+  /** Runs one history pass now (tests); resolves when it ends. */
+  fillHistory(): Promise<void> {
+    this.#kickHistory();
+    return this.#historyPass ?? Promise.resolve();
+  }
+
+  #storedHistoryHours(): number {
+    const fallback = this.#cfg.backfillBlocks / BLOCKS_PER_HOUR;
+    const v = this.#db.getSetting(HISTORY_SETTING);
+    const hours = typeof v === 'object' && v !== null ? (v as { hours?: unknown }).hours : undefined;
+    if (typeof hours !== 'number' || !Number.isFinite(hours) || hours <= 0) return fallback;
+    const options = this.historyOptions();
+    // a period the retention no longer allows falls back to the longest it does
+    return options.includes(hours) ? hours : Math.max(fallback, ...options.filter((h) => h < hours));
+  }
+
+  #historyBlocks(): number {
+    return Math.round(this.#historyHours * BLOCKS_PER_HOUR);
+  }
+
+  /** Oldest block the index should reach; null before the finalized head is known. */
+  #historyWant(): number | null {
+    return this.#target > 0 ? Math.max(1, this.#target - this.#historyBlocks()) : null;
+  }
+
+  /** First block of the contiguous index (meta; for older databases from the first row since indexFromTs). */
+  #indexFrom(): number | null {
+    if (this.#fromBlock !== null) return this.#fromBlock;
+    const saved = metaNumber(this.#db.getMeta(META.indexFromBlock));
+    const fromTs = metaNumber(this.#db.getMeta(META.indexFromTs));
+    let from = saved;
+    if (from === null && fromTs !== null) {
+      from = this.#db.firstTxBlockSince(fromTs) ?? (this.#lastBlock !== null ? this.#lastBlock + 1 : null);
+      if (from !== null) this.#db.setMeta(META.indexFromBlock, from);
+    }
+    if (from === null) return null;
+    this.#fromBlock = from;
+    this.#fromTs = fromTs;
+    return from;
+  }
+
+  #caughtUp(): boolean {
+    return this.#lastBlock !== null && this.#target - this.#lastBlock <= BACKFILL_THRESHOLD;
+  }
+
+  #kickHistory(): void {
+    if (this.#historyPass || this.#stopped || !this.#initialized) return;
+    const want = this.#historyWant();
+    const from = this.#indexFrom();
+    if (want === null || from === null || from <= want || Date.now() < this.#historyPausedUntil) return;
+    if (!this.#caughtUp() || !this.#chain.ready || this.#chain.archiveCooldownMs > 0) return;
+    this.#historyPass = this.#runHistory()
+      .catch((e: unknown) => log.error(`history fill interrupted at #${(this.#fromBlock ?? 0) - 1}: ${errMsg(e)}`))
+      .finally(() => {
+        this.#historyPass = null;
+      });
+  }
+
+  /**
+   * Indexes older blocks newest first, CONCURRENCY at a time, while the final feed is
+   * caught up and the archive accepts reads. A rate limit ends the pass (the timer starts
+   * the next); an unreachable archive pauses the fill for 10 minutes.
+   */
+  async #runHistory(): Promise<void> {
+    let from = this.#indexFrom();
+    let learned = false;
+    const startedWith = from;
+    while (from !== null && !this.#stopped) {
+      const want = this.#historyWant();
+      if (want === null || from <= want) break;
+      if (!this.#caughtUp() || !this.#chain.ready || this.#chain.archiveCooldownMs > 0) break;
+      if (!learned && from - want > LEARN_VERSIONS_MIN_BLOCKS) {
+        learned = true;
+        await this.#chain.learnVersions(want, from - 1, { background: true });
+        continue;
+      }
+      const low = Math.max(want, from - CONCURRENCY);
+      const blocks: number[] = [];
+      for (let n = from - 1; n >= low; n--) blocks.push(n);
+      const results = await Promise.all(blocks.map((n) => this.#fetchOld(n)));
+      for (let i = 0; i < blocks.length; i++) {
+        const r = results[i]!;
+        if (this.#stopped || r.kind === 'stopped' || r.kind === 'limited') return;
+        if (r.kind === 'unavailable') {
+          this.#historyProblem = r.reason;
+          this.#historyPausedUntil = Date.now() + HISTORY_PAUSE_MS;
+          log.warn(`history fill paused for ${HISTORY_PAUSE_MS / 60_000} min at #${blocks[i]}: ${r.reason}`);
+          return;
+        }
+        this.#commitOld(blocks[i]!, r);
+        from = blocks[i]!;
+      }
+      this.#historyProblem = null;
+    }
+    if (startedWith !== null && from !== null && from < startedWith && from <= (this.#historyWant() ?? 0)) {
+      log.info(`history filled: the index now reaches back to block #${from} (${fmtHours(this.#historyHours)})`);
+    }
+  }
+
+  /** Parses older block `n` as a background archive read, with retries. Never rejects. */
+  async #fetchOld(n: number): Promise<OldFetched> {
+    for (let attempt = 1; ; attempt++) {
+      if (this.#stopped) return { kind: 'stopped' };
+      try {
+        const block = await this.#chain.withHistory((api) => parseBlock(api, n, this.#context(true), this.#at), n, { background: true });
+        return { kind: 'block', block };
+      } catch (e) {
+        if (this.#stopped) return { kind: 'stopped' };
+        if (isRateLimitError(e)) return { kind: 'limited' };
+        if (isPrunedStateError(e) && !(await this.#chain.archive())) {
+          return { kind: 'unavailable', reason: 'The archive node is not reachable, so older blocks cannot be read right now.' };
+        }
+        if (attempt >= MAX_ATTEMPTS) return { kind: 'skip', reason: errMsg(e) };
+        log.debug(`older block #${n} attempt ${attempt}/${MAX_ATTEMPTS} failed: ${errMsg(e)}`);
+        if (!(await this.#sleep(RETRY_DELAYS_MS[attempt - 1]!))) return { kind: 'stopped' };
+      }
+    }
+  }
+
+  /** Commits older block `n` (or records it as a gap): the index now starts there. */
+  #commitOld(n: number, r: Extract<OldFetched, { kind: 'block' | 'skip' }>): void {
+    const now = Date.now();
+    if (r.kind === 'skip') {
+      const beforeTs = this.#fromTs;
+      const ts = beforeTs === null ? null : beforeTs - BLOCK_TIME_MS;
+      const gaps = addSkipBelow(this.#gaps, n, { beforeTs, reason: r.reason, now });
+      this.#db.transaction(() => {
+        this.#db.setMeta(INDEX_GAPS_META, serializeGaps(gaps));
+        this.#db.setMeta(META.indexFromBlock, n);
+        if (ts !== null) this.#db.setMeta(META.indexFromTs, ts);
+      });
+      this.#gaps = gaps;
+      this.#fromBlock = n;
+      this.#fromTs = ts;
+      this.#reportSkip(n, r.reason);
+      return;
+    }
+    const b = r.block;
+    const gaps = closeGapsBelow(this.#gaps, n, b.ts);
+    this.#db.transaction(() => {
+      this.#db.replaceBlockTxs(n, b.txs);
+      this.#db.setMeta(META.indexFromBlock, n);
+      this.#db.setMeta(META.indexFromTs, b.ts);
+      if (gaps !== this.#gaps) this.#db.setMeta(INDEX_GAPS_META, serializeGaps(gaps));
+    });
+    this.#gaps = gaps;
+    this.#fromBlock = n;
+    this.#fromTs = b.ts;
+    const last = this.#filled[this.#filled.length - 1];
+    if (last && now - last[0] < 1_000) last[1]++;
+    else this.#filled.push([now, 1]);
+    if (b.txs.length > 0) this.#bus.emit('history', { txs: b.txs });
+  }
+
+  /** Older blocks indexed per minute over the last few minutes; null when none were. */
+  #fillRate(now: number): number | null {
+    while (this.#filled.length > 0 && now - this.#filled[0]![0] > RATE_WINDOW_MS) this.#filled.shift();
+    if (this.#filled.length === 0) return null;
+    const blocks = this.#filled.reduce((sum, [, n]) => sum + n, 0);
+    const minutes = Math.max(10_000, now - this.#filled[0]![0]) / 60_000;
+    return Math.round(blocks / minutes);
+  }
+
+  // -------------------------------------------------------------------------
   // Maintenance
   // -------------------------------------------------------------------------
 
@@ -512,7 +777,10 @@ export class Indexer {
       const cutoff = Date.now() - this.#cfg.txRetentionDays * DAY;
       const removed = this.#db.pruneTxs(cutoff);
       const from = Number(this.#db.getMeta(META.indexFromTs));
-      if (Number.isFinite(from) && from > 0 && from < cutoff) this.#db.setMeta(META.indexFromTs, cutoff);
+      if (Number.isFinite(from) && from > 0 && from < cutoff) {
+        this.#db.setMeta(META.indexFromTs, cutoff);
+        this.#fromTs = cutoff;
+      }
       const gaps = pruneGaps(this.#gaps, cutoff);
       if (gaps !== this.#gaps) {
         this.#db.setMeta(INDEX_GAPS_META, serializeGaps(gaps));
@@ -549,4 +817,18 @@ export class Indexer {
     this.#skipsUnreported = 0;
     log.error(`skipped block #${n}: ${reason}${more}`);
   }
+}
+
+function metaNumber(raw: string | null): number | null {
+  if (raw === null) return null;
+  const v = Number(raw);
+  return Number.isFinite(v) && v > 0 ? v : null;
+}
+
+/** "2 hours", "1 day", "7 days", "30 min". */
+export function fmtHours(hours: number): string {
+  if (hours < 1) return `${Math.round(hours * 60)} min`;
+  if (hours >= 24 && hours % 24 === 0) return hours === 24 ? '1 day' : `${hours / 24} days`;
+  const h = Math.round(hours * 10) / 10;
+  return h === 1 ? '1 hour' : `${h} hours`;
 }

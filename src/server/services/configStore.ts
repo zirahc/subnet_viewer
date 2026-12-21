@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { AlertScope, AlertSettings, AppConfig, ConfigLimits, PriceLevelRule, TrackedWallet, WatchItem } from '../../shared/types.js';
+import { NOTE_MAX_CHARS } from '../../shared/types.js';
+import type { AlertScope, AlertSettings, AppConfig, ConfigLimits, PriceLevelRule, SubnetNote, TrackedWallet, WatchItem } from '../../shared/types.js';
 import type { Bus } from '../bus.js';
 import { isValidAddress } from '../chain/codec.js';
 import type { ServerConfig } from '../config.js';
@@ -15,6 +16,8 @@ export const LIMITS = {
   watchlist: 64,
   wallets: 50,
   priceLevels: 50,
+  /** Notes on subnets (the notepad), each up to NOTE_MAX_CHARS characters. */
+  notes: 200,
   noteChars: 280,
   labelChars: 64,
   idChars: 64,
@@ -30,6 +33,7 @@ export const CONFIG_LIMITS: Readonly<ConfigLimits> = Object.freeze({
   watchlist: LIMITS.watchlist,
   wallets: LIMITS.wallets,
   priceLevels: LIMITS.priceLevels,
+  notes: LIMITS.notes,
 });
 
 /** Rejected input; the message names the offending field. */
@@ -72,6 +76,7 @@ export function defaultConfig(seed: ConfigSeed, now = Date.now()): AppConfig {
     watchlist: [...new Set(netuids)].slice(0, LIMITS.watchlist).map((netuid) => ({ netuid, note: '', largeTxTao: null })),
     wallets: wallets.slice(0, LIMITS.wallets),
     alerts: structuredClone(DEFAULT_ALERTS),
+    notes: [],
     updatedAt: now,
   };
 }
@@ -219,6 +224,44 @@ function priceLevels(v: unknown, path: string): PriceLevelRule[] {
   return out;
 }
 
+/** Note text: line breaks kept (CRLF/CR become LF), tabs become spaces, other control characters are dropped; trimmed and capped. */
+export function cleanNoteText(s: string): string {
+  const t = s
+    .replace(/\r\n?/g, '\n')
+    .replace(/\t/g, ' ')
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '')
+    .trim();
+  const chars = Array.from(t);
+  return chars.length > NOTE_MAX_CHARS ? chars.slice(0, NOTE_MAX_CHARS).join('').trimEnd() : t;
+}
+
+function noteTime(o: Obj, key: string, def: number, path: string): number {
+  const v = o[key];
+  if (v === undefined || v === null) return def;
+  return Math.max(0, Math.round(finiteNumber(v, `${path}.${key}`)));
+}
+
+/** Notes: ids made unique (a missing or repeated id gets a new one), empty notes dropped. */
+function subnetNotes(v: unknown, now: number): SubnetNote[] {
+  const out: SubnetNote[] = [];
+  const ids = new Set<string>();
+  list(v, LIMITS.notes, 'notes').forEach((raw, i) => {
+    const p = `notes[${i}]`;
+    const o = obj(raw, p);
+    let id = typeof o.id === 'string' && LEVEL_ID.test(o.id) ? o.id : null;
+    if (o.id !== undefined && o.id !== null && id === null) fail(`${p}.id`, 'must be 1-64 letters, digits, "-" or "_"');
+    const n = netuid(o.netuid, `${p}.netuid`);
+    if (typeof o.text !== 'string') fail(`${p}.text`, 'must be a string');
+    const text = cleanNoteText(o.text);
+    if (text === '') return;
+    if (id === null || ids.has(id)) id = randomUUID();
+    ids.add(id);
+    const createdAt = noteTime(o, 'createdAt', now, p);
+    out.push({ id, netuid: n, text, createdAt, updatedAt: Math.max(createdAt, noteTime(o, 'updatedAt', createdAt, p)) });
+  });
+  return out;
+}
+
 function alertSettings(v: unknown): AlertSettings {
   const path = 'alerts';
   const a = v === undefined ? {} : obj(v, path);
@@ -302,6 +345,7 @@ export function normalizeConfig(input: unknown, updatedAt: number): AppConfig {
     watchlist: watchItems(input.watchlist),
     wallets: trackedWallets(input.wallets),
     alerts: alertSettings(input.alerts),
+    notes: subnetNotes(input.notes, updatedAt),
     updatedAt,
   };
 }
@@ -400,10 +444,16 @@ export class ConfigStore {
     return config;
   }
 
-  /** Validates, persists and broadcasts the user's whole new config; throws ValidationError on bad input. */
+  /**
+   * Validates, persists and broadcasts the user's whole new config; throws ValidationError
+   * on bad input. A config without `notes` (a backup from before notes, an older tab)
+   * keeps the stored notes.
+   */
   replace(userId: number, input: unknown): AppConfig {
     const prev = this.#configs.get(userId);
-    const next = deepFreeze(normalizeConfig(input, Math.max(Date.now(), (prev?.updatedAt ?? 0) + 1)));
+    const kept = isObj(input) && input.notes === undefined ? prev?.notes : undefined;
+    const normalized = normalizeConfig(input, Math.max(Date.now(), (prev?.updatedAt ?? 0) + 1));
+    const next = deepFreeze(kept ? { ...normalized, notes: kept } : normalized);
     this.#db.setUserConfig(userId, next, next.updatedAt);
     this.#configs.set(userId, next);
     this.#bus.emit('config', { userId, config: next });

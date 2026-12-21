@@ -1,8 +1,8 @@
 /**
  * /subnet/:netuid: one subnet in depth. Header with the live price (the page's
  * hero number), key figures, the price chart with its flow pane beside the
- * market card, and tabs (kept in ?tab=) for transactions, validators, owner,
- * emissions and slippage. Unknown subnets get a friendly not-found state; root
+ * market card with the notepad under it, and tabs (kept in ?tab=) for
+ * transactions, holders, validators, owner, emissions and slippage. Unknown subnets get a friendly not-found state; root
  * (SN0) is a stake ledger: no market cap, owner, emissions or slippage tabs.
  */
 import { useId, useMemo } from 'react';
@@ -14,7 +14,9 @@ import { IconGrid } from '../components/icons';
 import { UndoBar } from '../components/market/bits';
 import { liveView } from '../components/market/metrics';
 import { EmissionsPanel } from '../components/subnet/EmissionsPanel';
+import { NotePad } from '../components/notes/NotePad';
 import { MarketSide } from '../components/subnet/MarketSide';
+import { HoldersPanel } from '../components/subnet/HoldersPanel';
 import { hasOwner } from '../components/subnet/model';
 import { OwnerPanel } from '../components/subnet/OwnerPanel';
 import { PriceChart } from '../components/subnet/PriceChart';
@@ -32,7 +34,7 @@ import { useDocumentTitle, useFetch, useSubnet } from '../lib/hooks';
 import { routes } from '../lib/links';
 import { useLivePrice } from '../lib/store';
 
-type TabId = 'txs' | 'validators' | 'owner' | 'emissions' | 'slippage';
+type TabId = 'txs' | 'holders' | 'validators' | 'owner' | 'emissions' | 'slippage';
 
 const DETAIL_REFRESH_MS = 60_000;
 
@@ -128,6 +130,7 @@ function SubnetContent({
 
   const tabs: TabItem<TabId>[] = [
     { id: 'txs', label: root ? 'Stakes' : 'Transactions' },
+    { id: 'holders', label: root ? 'Stakers' : 'Holders' },
     { id: 'validators', label: 'Validators', badge: detail !== undefined && detail.validators.length > 0 ? fmtNum(detail.validators.length) : undefined },
   ];
   if (hasOwner(summary)) tabs.push({ id: 'owner', label: 'Owner' });
@@ -146,7 +149,8 @@ function SubnetContent({
   };
 
   let panel: ReactNode;
-  if (tab === 'validators') panel = <ValidatorsPanel summary={summary} detail={detail} detailError={detailError} retry={retryDetail} />;
+  if (tab === 'holders') panel = <HoldersPanel summary={summary} />;
+  else if (tab === 'validators') panel = <ValidatorsPanel summary={summary} detail={detail} detailError={detailError} retry={retryDetail} />;
   else if (tab === 'owner') panel = <OwnerPanel summary={summary} detail={detail} />;
   else if (tab === 'emissions') panel = <EmissionsPanel summary={summary} detail={detail} detailError={detailError} retry={retryDetail} />;
   else if (tab === 'slippage') panel = <SlippagePanel summary={summary} />;
@@ -160,7 +164,12 @@ function SubnetContent({
         <Card className={css.chartCard}>
           <PriceChart summary={summary} />
         </Card>
-        <MarketSide summary={summary} view={view} />
+        <div className={css.sideArea}>
+          <MarketSide summary={summary} view={view} />
+        </div>
+        <div className={css.notesArea}>
+          <NotePad netuid={summary.netuid} variant="page" />
+        </div>
       </div>
       <section className={css.details} aria-label="Subnet details">
         <Tabs items={tabs} value={tab} onChange={setTab} ariaLabel="Subnet details" idBase={idBase} />

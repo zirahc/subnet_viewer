@@ -15,6 +15,7 @@ const pageLoaders = {
   watchlist: () => import('./pages/WatchlistPage'),
   explorer: () => import('./pages/ExplorerPage'),
   subnet: () => import('./pages/SubnetPage'),
+  validators: () => import('./pages/ValidatorsPage'),
   feed: () => import('./pages/FeedPage'),
   wallets: () => import('./pages/WalletsPage'),
   wallet: () => import('./pages/WalletPage'),
@@ -27,6 +28,7 @@ const DashboardPage = lazy(pageLoaders.dashboard);
 const WatchlistPage = lazy(pageLoaders.watchlist);
 const ExplorerPage = lazy(pageLoaders.explorer);
 const SubnetPage = lazy(pageLoaders.subnet);
+const ValidatorsPage = lazy(pageLoaders.validators);
 const FeedPage = lazy(pageLoaders.feed);
 const WalletsPage = lazy(pageLoaders.wallets);
 const WalletPage = lazy(pageLoaders.wallet);
@@ -66,6 +68,9 @@ export function App() {
           </Route>
           <Route path="/subnet/:netuid">
             <SubnetPage />
+          </Route>
+          <Route path="/validators">
+            <ValidatorsPage />
           </Route>
           <Route path="/feed">
             <FeedPage />

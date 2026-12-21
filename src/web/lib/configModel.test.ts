@@ -22,7 +22,7 @@ function config(watch: number[] = [64], wallets: string[] = []): AppConfig {
   };
 }
 
-const LIMITS: ConfigLimits = { watchlist: 3, wallets: 2, priceLevels: 1 };
+const LIMITS: ConfigLimits = { watchlist: 3, wallets: 2, priceLevels: 1, notes: 2 };
 const nets = (items: readonly WatchItem[]): number[] => items.map((w) => w.netuid);
 const addrs = (items: readonly TrackedWallet[]): string[] => items.map((w) => w.address);
 
@@ -113,8 +113,8 @@ describe('guest config into an account', () => {
     expect(nets(r.config.watchlist)).toEqual([64, 1]);
     expect(r.config.watchlist[1]).toEqual({ netuid: 1, note: 'mine', largeTxTao: 10 });
     expect(r.config.wallets).toEqual([{ address: '5A', label: '', notify: true }, { address: '5B', label: 'Fund', notify: false }]);
-    expect(r.added).toEqual({ subnets: 1, wallets: 1 });
-    expect(r.skipped).toEqual({ subnets: 0, wallets: 0 });
+    expect(r.added).toEqual({ subnets: 1, wallets: 1, notes: 0 });
+    expect(r.skipped).toEqual({ subnets: 0, wallets: 0, notes: 0 });
   });
 
   it('fills lists only up to their limits and skips what the account gained meanwhile', () => {
@@ -123,8 +123,8 @@ describe('guest config into an account', () => {
     const r = mergeExtras(now, extras, LIMITS);
     expect(nets(r.config.watchlist)).toEqual([64, 2, 1]);
     expect(addrs(r.config.wallets)).toEqual(['5Z', '5A']);
-    expect(r.added).toEqual({ subnets: 1, wallets: 1 });
-    expect(r.skipped).toEqual({ subnets: 2, wallets: 2 });
+    expect(r.added).toEqual({ subnets: 1, wallets: 1, notes: 0 });
+    expect(r.skipped).toEqual({ subnets: 2, wallets: 2, notes: 0 });
     const full = config([1, 2, 3]);
     expect(mergeExtras(full, configExtras(full, config([9])), LIMITS).config).toBe(full);
   });

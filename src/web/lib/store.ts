@@ -1048,7 +1048,9 @@ export async function replaceConfig(next: AppConfig): Promise<AppConfig> {
   if (problem) throw new Error(problem.body);
   if (selectIsGuest(state)) {
     if (!isAppConfig(next)) throw new Error('Some settings in this file have values this app cannot use.');
-    saveGuestConfig(next);
+    // like the server: a file from before notes keeps the notes this browser has
+    const notes = next.notes ?? state.config?.notes;
+    saveGuestConfig(notes === undefined ? next : { ...next, notes });
     return state.config ?? next;
   }
   try {

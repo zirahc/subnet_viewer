@@ -19,6 +19,8 @@ import { MarketService } from './services/market.js';
 import { Notifier } from './services/notifier.js';
 import { TelegramLinker } from './services/telegramLink.js';
 import { UserStore } from './services/users.js';
+import { HolderService } from './services/holders.js';
+import { ValidatorService } from './services/validators.js';
 
 const log = createLogger('server');
 
@@ -126,6 +128,10 @@ function main(): void {
   market.start();
   const indexer = new Indexer(chain, db, bus, market, cfg);
   indexer.start();
+  const validators = new ValidatorService(chain, db, market);
+  validators.start();
+  const holders = new HolderService(chain, market);
+  holders.start();
   const config = new ConfigStore(db, bus, cfg);
   const users = new UserStore(db, cfg);
   const notifier = new Notifier({ telegramBotToken: cfg.telegramBotToken, publicUrl: cfg.publicUrl });
@@ -169,7 +175,7 @@ function main(): void {
   const sessionTimer = setInterval(pruneSessions, SESSION_PRUNE_MS);
   sessionTimer.unref();
 
-  const app = createApp({ cfg, db, chain, market, config, users, telegram, notifier, stream: sse, status });
+  const app = createApp({ cfg, db, chain, market, config, validators, holders, history: indexer, users, telegram, notifier, stream: sse, status });
   const server = http.createServer(app);
   server.keepAliveTimeout = KEEP_ALIVE_MS;
   server.headersTimeout = KEEP_ALIVE_MS + 1_000;
@@ -203,7 +209,7 @@ function main(): void {
     setTimeout(() => server.closeAllConnections(), DRAIN_MS).unref();
 
     // producers first, so the alert engine sees their last events before it saves its state
-    await Promise.allSettled([indexer.stop(), market.stop()]);
+    await Promise.allSettled([indexer.stop(), market.stop(), validators.stop(), holders.stop()]);
     alerts.stop();
     await Promise.all([notifier.flush(NOTIFY_FLUSH_MS), chain.stop().catch((e: unknown) => log.warn(`chain stop: ${errMsg(e)}`))]);
     await closed;

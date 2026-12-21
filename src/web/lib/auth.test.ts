@@ -65,7 +65,7 @@ function guestBootstrap(cfg: AppConfig): BootstrapPayload {
     config: cfg,
     subnets: [],
     unreadAlerts: 0,
-    account: { user: null, signupOpen: true, limits: { watchlist: 64, wallets: 50, priceLevels: 50 }, password: { minLength: 8, maxLength: 128 } },
+    account: { user: null, signupOpen: true, limits: { watchlist: 64, wallets: 50, priceLevels: 50, notes: 200 }, password: { minLength: 8, maxLength: 128 } },
   };
 }
 

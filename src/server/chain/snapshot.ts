@@ -7,7 +7,7 @@ import { BLOCKS_PER_DAY, ROOT_NETUID } from '../../shared/types.js';
 import type { ImpactTable, SubnetIdentity, SubnetState } from '../../shared/types.js';
 import { createLogger, errMsg } from '../log.js';
 import { plainAt, type AtBlock } from './client.js';
-import { RAO, bytesToStr, cleanChainText, i96f32, perquintill, rao, u64f64, vecCompactU8ToStr } from './codec.js';
+import { RAO, bytesToStr, cleanChainText, i96f32, perquintill, rao, u64f64, u64Parts, vecCompactU8ToStr } from './codec.js';
 import { quoteOffline, spotPrice, type PoolState } from './quote.js';
 
 const log = createLogger('snapshot');
@@ -111,6 +111,13 @@ export interface SubnetSnapshotRow {
   alphaInjected: number;
   emittedAlphaValuePerDay: number;
   pendingAlphaEmission: number;
+  /**
+   * Share of the subnet's alpha emission burned or recycled instead of paid out, 0..1:
+   * the burn and recycle slots of SubnetEmissionWeights plus the part of the miner slot
+   * withheld last tempo (MinerBurned: incentive sent to the owner's own hotkeys).
+   * null for root or when the runtime lacks the emission weights.
+   */
+  burnRate: number | null;
   /** Measured alpha staker yield, fraction per year. */
   stakerApr: number | null;
   /** null when not emission-eligible (root, not started) or the runtime lacks the API. */
@@ -388,6 +395,18 @@ function reservePrice(netuid: number, taoIn: number, alphaIn: number, quoteWeigh
   return netuid === ROOT_NETUID ? 1 : spotPrice({ taoIn, alphaIn, quoteWeight });
 }
 
+/**
+ * Share of alpha emission burned or recycled: the burn and recycle slots of
+ * `[burn, recycle, owner, validator, miner]` (u64::MAX parts) plus the miner slot
+ * times MinerBurned (U96F32, 0..1). null without an emission-weights row.
+ */
+export function burnRateOf(weights: readonly INumber[] | undefined, minerBurned: { readonly bits: INumber } | undefined): number | null {
+  if (!weights || weights.length < 5) return null;
+  const [burn, recycle, , , miner] = weights.map((w) => u64Parts(w.toBigInt()));
+  const withheld = minerBurned ? Math.min(1, Math.max(0, i96f32(big(minerBurned.bits)))) : 0;
+  return Math.min(1, burn! + recycle! + miner! * withheld);
+}
+
 const DEFAULT_FEE_RATE = 33;
 
 // ---------------------------------------------------------------------------
@@ -457,6 +476,8 @@ export async function takeSnapshot(api: ApiPromise, blockHash?: string, opts: Sn
     staked,
     protocolAlpha,
     burned,
+    emissionWeights,
+    minerBurned,
   ] = await Promise.all([
     knownNumber === undefined ? api.rpc.chain.getHeader(hash) : null,
     at.query.timestamp.now<u64>(),
@@ -488,6 +509,8 @@ export async function takeSnapshot(api: ApiPromise, blockHash?: string, opts: Sn
     opt('totalAlphaStaked', mapLoader<u64>(S?.totalAlphaStaked)),
     opt('subnetProtocolAlpha', mapLoader<u64>(S?.subnetProtocolAlpha)),
     opt('alphaBurned', mapLoader<u64>(at.query.alphaAssets?.alphaBurned)),
+    opt('subnetEmissionWeights', mapLoader<Vec<u64>>(S?.subnetEmissionWeights)),
+    opt('minerBurned', mapLoader<FixedBits>(S?.minerBurned)),
   ]);
 
   const block = knownNumber ?? header!.number.toNumber();
@@ -507,6 +530,8 @@ export async function takeSnapshot(api: ApiPromise, blockHash?: string, opts: Sn
   const gatesCarried = previous !== null && failed.has('getAllEmissionGateInfo');
   let sumEffective = 0;
   for (const g of gateMap.values()) sumEffective += u64f64(g.effectivePrice.toBigInt());
+  // either read failing carries the previous burn rate rather than mixing old and new parts
+  const burnFailed = failed.has('subnetEmissionWeights') || failed.has('minerBurned');
 
   const subnets: SubnetSnapshotRow[] = [];
   let sumSpot = 0;
@@ -626,6 +651,14 @@ export async function takeSnapshot(api: ApiPromise, blockHash?: string, opts: Sn
       alphaInjected: rao(d.alphaInEmission.toBigInt()),
       emittedAlphaValuePerDay: alphaEmission * BLOCKS_PER_DAY * price,
       pendingAlphaEmission: rao(d.pendingAlphaEmission.toBigInt()),
+      burnRate: isRoot
+        ? null
+        : carried(
+            burnFailed || !emissionWeights ? undefined : burnRateOf(emissionWeights.get(netuid), minerBurned?.get(netuid)),
+            p !== undefined && burnFailed,
+            p?.burnRate,
+            null,
+          ),
       stakerApr: keep(yieldC && Number(yieldC.toBigInt()) / 1e9 / 1e4, 'subnetStakerYieldEma', p?.stakerApr, null),
       gate,
       flow: keep(

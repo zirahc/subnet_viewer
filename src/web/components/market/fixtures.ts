@@ -56,6 +56,7 @@ export function summary(netuid: number, over: Partial<Omit<SubnetSummary, 'windo
     taoEmissionPerDay: 36,
     chainBuyTaoPerDay: 20,
     emittedAlphaValuePerDay: 360,
+    burnRate: 0,
     stakerApr: 0.2,
     gate: null,
     flow: null,

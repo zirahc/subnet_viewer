@@ -237,7 +237,7 @@ function config(updatedAt: number, watch: number[] = [64]): AppConfig {
 
 const ALICE: PublicUser = { id: 1, username: 'alice', createdAt: 0 };
 const BOB: PublicUser = { id: 2, username: 'bob', createdAt: 0 };
-const LIMITS: ConfigLimits = { watchlist: 64, wallets: 50, priceLevels: 50 };
+const LIMITS: ConfigLimits = { watchlist: 64, wallets: 50, priceLevels: 50, notes: 200 };
 
 /** A signed-in bootstrap by default; pass user null for a guest. */
 function bootstrap(cfg: AppConfig, user: PublicUser | null = ALICE, opts: { unread?: number; limits?: ConfigLimits } = {}): BootstrapPayload {
@@ -437,7 +437,7 @@ describe('account limits', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  const small: ConfigLimits = { watchlist: 3, wallets: 1, priceLevels: 1 };
+  const small: ConfigLimits = { watchlist: 3, wallets: 1, priceLevels: 1, notes: 1 };
 
   it('refuses a guest edit that grows a list past its limit, with a toast', async () => {
     applyBootstrap(bootstrap(config(1, [1, 2]), null, { limits: small }));

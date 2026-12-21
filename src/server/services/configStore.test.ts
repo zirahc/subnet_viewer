@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { AppConfig } from '../../shared/types.js';
 import type { StoredUserConfig } from '../db.js';
-import { CONFIG_LIMITS, ConfigStore, FALLBACK_WATCHLIST, LIMITS, ValidationError, defaultConfig, normalizeConfig } from './configStore.js';
+import { CONFIG_LIMITS, ConfigStore, FALLBACK_WATCHLIST, LIMITS, ValidationError, cleanNoteText, defaultConfig, normalizeConfig } from './configStore.js';
 
 const ALICE = '5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY';
 const BOB = '5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty';
@@ -65,7 +65,7 @@ describe('normalizeConfig', () => {
   it('fills every absent field with its default', () => {
     const c = normalizeConfig({}, 42);
     const d = defaultConfig({ watchlist: [], wallets: [] });
-    expect(c).toEqual({ version: 1, watchlist: [], wallets: [], alerts: d.alerts, updatedAt: 42 });
+    expect(c).toEqual({ version: 1, watchlist: [], wallets: [], alerts: d.alerts, notes: [], updatedAt: 42 });
   });
 
   it('accepts a full config and keeps it unchanged', () => {
@@ -86,7 +86,7 @@ describe('normalizeConfig', () => {
       },
       updatedAt: 1,
     };
-    expect(normalizeConfig(input, 99)).toEqual({ ...input, updatedAt: 99 });
+    expect(normalizeConfig(input, 99)).toEqual({ ...input, notes: [], updatedAt: 99 });
   });
 
   it('drops unknown keys', () => {
@@ -248,13 +248,56 @@ function fakeBus(): { emit: Mock<(...args: unknown[]) => void> } {
 
 const env = { defaultWatchlist: [1, 2], defaultWallets: [{ label: 'seed', address: BOB }] };
 
+describe('notes', () => {
+  it('keeps line breaks, drops control characters, trims and caps the text', () => {
+    expect(cleanNoteText('  a\r\nb\rc\td\u0007  ')).toBe('a\nb\nc d');
+    expect(Array.from(cleanNoteText('😀'.repeat(1_200)))).toHaveLength(1_000);
+  });
+
+  it('validates notes, drops empty ones and makes ids unique', () => {
+    const c = normalizeConfig(
+      {
+        notes: [
+          { id: 'a1', netuid: 64, text: ' first\n', createdAt: 10, updatedAt: 5 },
+          { id: 'a1', netuid: 3, text: 'dup id', createdAt: 20 },
+          { netuid: 3, text: '   ', createdAt: 30 },
+          { netuid: 4, text: 'no times' },
+        ],
+      },
+      99,
+    );
+    const notes = c.notes ?? [];
+    expect(notes.map((n) => [n.netuid, n.text])).toEqual([
+      [64, 'first'],
+      [3, 'dup id'],
+      [4, 'no times'],
+    ]);
+    expect(notes[0]).toMatchObject({ id: 'a1', createdAt: 10, updatedAt: 10 });
+    expect(notes[1].id).not.toBe('a1');
+    expect(notes[2]).toMatchObject({ createdAt: 99, updatedAt: 99 });
+    expect(normalizeConfig({}, 1).notes).toEqual([]);
+    rejects({ notes: [{ netuid: 70_000, text: 'x' }] }, 'notes[0].netuid');
+    rejects({ notes: [{ netuid: 1, text: 5 }] }, 'notes[0].text must be a string');
+    rejects({ notes: [{ id: 'bad id!', netuid: 1, text: 'x' }] }, 'notes[0].id');
+    rejects({ notes: Array.from({ length: LIMITS.notes + 1 }, () => ({ netuid: 1, text: 'x' })) }, `at most ${LIMITS.notes}`);
+  });
+
+  it('a saved config without notes keeps the stored ones', () => {
+    const store = new ConfigStore(new FakeConfigDb(), fakeBus(), env);
+    store.create(1, { notes: [{ id: 'n1', netuid: 8, text: 'keep me', createdAt: 1, updatedAt: 1 }] });
+    const { notes: _drop, ...withoutNotes } = store.get(1);
+    expect(store.replace(1, { ...withoutNotes, watchlist: [{ netuid: 9 }] }).notes?.map((n) => n.text)).toEqual(['keep me']);
+    expect(store.replace(1, { ...store.get(1), notes: [] }).notes).toEqual([]);
+  });
+});
+
 describe('ConfigStore', () => {
   afterEach(() => {
     vi.useRealTimers();
   });
 
   it('publishes the per-account list caps', () => {
-    expect(CONFIG_LIMITS).toEqual({ watchlist: 64, wallets: 50, priceLevels: 50 });
+    expect(CONFIG_LIMITS).toEqual({ watchlist: 64, wallets: 50, priceLevels: 50, notes: 200 });
     expect(Object.isFrozen(CONFIG_LIMITS)).toBe(true);
   });
 

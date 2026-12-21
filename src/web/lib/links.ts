@@ -42,6 +42,7 @@ export const routes = {
   watchlist: '/watchlist',
   explorer: '/subnets',
   subnet: (netuid: number): string => `/subnet/${netuid}`,
+  validators: '/validators',
   feed: '/feed',
   wallets: '/wallets',
   wallet: (address: string): string => `/wallet/${encodeURIComponent(address)}`,

@@ -19,6 +19,7 @@ export interface ExplorerRow extends LiveView {
   netFlow24h: number | null;
   emissionShare: number;
   taoPerDay: number;
+  burnRate: number | null;
   stakerApr: number | null;
   ageDays: number;
   summary: SubnetSummary;
@@ -37,6 +38,7 @@ export function buildRow(s: SubnetSummary, live: number | null | undefined, watc
     netFlow24h: s.windows['24h'].netFlowTao,
     emissionShare: s.emissionShare,
     taoPerDay: s.taoEmissionPerDay,
+    burnRate: s.burnRate,
     stakerApr: s.stakerApr,
     ageDays: s.ageDays,
     summary: s,
@@ -127,6 +129,7 @@ export type SortKey =
   | 'netFlow24h'
   | 'emissionShare'
   | 'taoPerDay'
+  | 'burnRate'
   | 'stakerApr'
   | 'momentum'
   | 'ageDays';
@@ -154,6 +157,7 @@ const SORT_KEYS: readonly SortKey[] = [
   'netFlow24h',
   'emissionShare',
   'taoPerDay',
+  'burnRate',
   'stakerApr',
   'momentum',
   'ageDays',

@@ -6,7 +6,7 @@ import type { ChainNotice } from './chain/parseBlock.js';
 /**
  * In-process event bus between services. Producers:
  * - chain client: 'head' (best), 'finalized'
- * - indexer: 'txs' (fast and final)
+ * - indexer: 'txs' (fast and final), 'history' (older blocks filled in)
  * - market: 'ticks', 'snapshot'
  * - alerts: 'alert' (one per user the alert is for)
  * - config store: 'config' (a user saved their config)
@@ -17,6 +17,11 @@ export interface BusEvents {
   head: [{ number: number; hash: string }];
   finalized: [{ number: number; hash: string }];
   txs: [{ block: number; final: boolean; txs: TxRecord[] }];
+  /**
+   * Rows of older blocks the history fill indexed (indexer): stored like final rows,
+   * but neither sent to browsers nor turned into alerts; the market recounts its candles.
+   */
+  history: [{ txs: TxRecord[] }];
   /** Network-level chain events of a finalized block (registrations, dissolutions, owner changes); ts is the block time. */
   notices: [{ block: number; ts: number; notices: ChainNotice[] }];
   ticks: [{ block: number; ts: number; taoUsd: number | null; prices: Map<number, number> }];

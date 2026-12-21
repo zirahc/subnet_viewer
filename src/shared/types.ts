@@ -158,6 +158,12 @@ export interface SubnetSummary {
   chainBuyTaoPerDay: number;
   /** TAO value of alpha emitted per day (potential sell overhang). */
   emittedAlphaValuePerDay: number;
+  /**
+   * Share of the subnet's alpha emission burned or recycled instead of paid out
+   * (burn and recycle slots plus the miner emission withheld by the owner), 0..1.
+   * null for root or when unknown.
+   */
+  burnRate: number | null;
   /** Measured alpha staking APR, fraction per year. */
   stakerApr: number | null;
   gate: SubnetGate | null;
@@ -217,6 +223,94 @@ export interface ValidatorInfo {
   take: number | null;
   /** Dividends share, fraction. */
   dividends: number | null;
+}
+
+// ---------------------------------------------------------------------------
+// Validators (every permit holder on the network, from periodic chain scans)
+// ---------------------------------------------------------------------------
+
+/** A validator's permit on one subnet. */
+export interface ValidatorSubnet {
+  netuid: number;
+  uid: number;
+  /** Alpha staked to the hotkey itself on this subnet (TAO on root). */
+  stake: number;
+  /**
+   * Stake weight from the metagraph, alpha: own and inherited alpha plus TAO-weighted
+   * root stake. A child hotkey validates with weight inherited from its parents.
+   */
+  stakeWeight: number;
+  /** Parent hotkeys it inherits stake weight from on this subnet. */
+  parents: number;
+  /** Share of the subnet's validator dividends, 0..1. */
+  dividends: number;
+  /** Block this UID was registered at. */
+  registeredBlock: number;
+}
+
+export interface ValidatorEntry {
+  hotkey: string;
+  /** Owner coldkey of the hotkey. */
+  coldkey: string;
+  /** Identity name of the owner coldkey; null when none is set. */
+  name: string | null;
+  /** Delegate take, 0..1. */
+  take: number | null;
+  /** TAO staked to the hotkey itself on root. */
+  rootStakeTao: number;
+  /** rootStakeTao plus its own alpha on its permitted subnets valued at spot, TAO (inherited stake not counted). */
+  stakeTao: number;
+  /** Subnets where it holds a validator permit (root included), by netuid. */
+  subnets: ValidatorSubnet[];
+  /** Holds a permit in the latest scan; false: held one within the window, values as of lastSeenAt. */
+  active: boolean;
+  /** When it became a validator as far as the scans tell (ms); null when it already was one when tracking began. */
+  firstSeenAt: number | null;
+  /** Latest scan that saw it with a permit (ms). */
+  lastSeenAt: number;
+}
+
+export interface ValidatorsPayload {
+  /** Latest successful scan (ms) and its block; null before the first scan. */
+  scannedAt: number | null;
+  block: number | null;
+  /** Validators that held a permit within this many hours of the latest scan are listed. */
+  windowHours: number;
+  /** The chain is scanned this often. */
+  scanEveryMinutes: number;
+  /** Validators are sorted by stakeTao, largest first. */
+  validators: ValidatorEntry[];
+}
+
+/** A coldkey holding stake on a subnet, summed over every hotkey it stakes to. */
+export interface SubnetHolder {
+  coldkey: string;
+  /** On-chain identity name of the coldkey; null without one. */
+  name: string | null;
+  /** Protocol account label (burn, lending, limit orders, crowdloan, subnet pool…); null for a person's wallet. */
+  protocol: string | null;
+  /** Staked alpha (TAO on root). */
+  alpha: number;
+  /** Share of all stake on the subnet, 0..1. */
+  share: number;
+}
+
+/** GET /api/subnets/:netuid/holders: largest holders from the latest holder scan. */
+export interface HoldersPayload {
+  netuid: number;
+  /** Latest successful scan (ms) and its block; null before the first scan. */
+  scannedAt: number | null;
+  block: number | null;
+  /** The chain is scanned this often. */
+  scanEveryMinutes: number;
+  /** Coldkeys with stake on the subnet. */
+  holderCount: number;
+  /** Stake of all holders (alpha; TAO on root). */
+  totalAlpha: number;
+  /** Largest first; at most the requested limit. */
+  holders: SubnetHolder[];
+  /** The most holders the server keeps per subnet (the largest `limit` worth asking for). */
+  maxListed: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -540,11 +634,32 @@ export interface AlertSettings {
   network: { enabled: boolean; push: boolean };
 }
 
+/** Longest note, in characters (code points). */
+export const NOTE_MAX_CHARS = 1_000;
+
+/** A note the user saved on a subnet (dashboard card and subnet page). */
+export interface SubnetNote {
+  /** 1-64 of A-Z a-z 0-9 _ -, made by the browser; unique within the config. */
+  id: string;
+  netuid: number;
+  /** 1 to NOTE_MAX_CHARS characters; line breaks are kept. */
+  text: string;
+  createdAt: number;
+  /** Equal to createdAt until the note is edited. */
+  updatedAt: number;
+}
+
 export interface AppConfig {
   version: 1;
   watchlist: WatchItem[];
   wallets: TrackedWallet[];
   alerts: AlertSettings;
+  /**
+   * Notes on subnets, oldest first. The server always returns the list; configs
+   * saved before notes existed (backups, a guest's browser copy) have none. A PUT
+   * without it keeps the stored notes.
+   */
+  notes?: SubnetNote[];
   updatedAt: number;
 }
 
@@ -598,6 +713,49 @@ export interface IndexGapInfo {
   retryAt: number;
 }
 
+/** Periods the transaction index can be asked to cover, in hours (PUT /api/history). */
+export const HISTORY_HOURS_OPTIONS: readonly number[] = [2, 6, 12, 24, 72, 168];
+
+/**
+ * How far back the transaction index reaches (trades, stakes, transfers, owner
+ * moves). One setting for the whole server: raising it indexes older blocks from
+ * the archive node in the background, newest first; lowering it deletes nothing
+ * (TX_RETENTION_DAYS does).
+ */
+export interface HistoryStatus {
+  /** Requested period, hours. */
+  hours: number;
+  /** Periods this server accepts (those within its transaction retention), hours. */
+  options: number[];
+  /** Start of the requested period (ms): now − hours. */
+  targetTs: number;
+  /** Time from which the index is contiguous (ms); null before anything is indexed. */
+  fromTs: number | null;
+  /** Older blocks still to index before the index reaches targetTs. */
+  remainingBlocks: number;
+  /**
+   * idle: the index reaches the period (or there is nothing to do); filling: older
+   * blocks are being indexed; waiting: paused until the live index has caught up or
+   * the archive node accepts more reads.
+   */
+  state: 'idle' | 'filling' | 'waiting';
+  /**
+   * While waiting: live, the live index is still catching up (or the chain is not
+   * connected); archive, the archive node is rate-limiting history reads (other archive
+   * work, such as the price-history bootstrap, shares its budget). Null otherwise.
+   */
+  waitingFor: 'live' | 'archive' | null;
+  /** Older blocks indexed per minute lately; null when not measured. */
+  rate: number | null;
+  /** Why older blocks cannot be indexed now (e.g. no archive node); null otherwise. */
+  problem: string | null;
+}
+
+/** Body of PUT /api/history (signed-in users). */
+export interface HistoryRequest {
+  hours: number;
+}
+
 export interface ServerStatus {
   version: string;
   startedAt: number;
@@ -628,6 +786,8 @@ export interface ServerStatus {
     gaps?: IndexGapInfo[];
     /** Blocks currently missing from the index (sum of the gap sizes). */
     skippedBlocks?: number;
+    /** How far back the index reaches, and the fill of older blocks toward it. */
+    history?: HistoryStatus;
   };
   market: {
     lastSnapshotBlock: number | null;
@@ -670,6 +830,7 @@ export interface ConfigLimits {
   watchlist: number;
   wallets: number;
   priceLevels: number;
+  notes: number;
 }
 
 export interface AccountInfo {

@@ -306,9 +306,14 @@
 
 /* ---- Chart + market card ---------------------------------------------- */
 
+/* Chart with the notes under it; the market card beside both. One column: chart, market, notes. */
 .main {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(300px, 340px);
+  grid-template-rows: auto 1fr;
+  grid-template-areas:
+    'chart side'
+    'notes side';
   align-items: start;
   gap: var(--space-4);
 }
@@ -316,10 +321,26 @@
 @media (max-width: 1100px) {
   .main {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+    grid-template-areas:
+      'chart'
+      'side'
+      'notes';
   }
 }
 
 .chartCard {
+  grid-area: chart;
+  min-width: 0;
+}
+
+.sideArea {
+  grid-area: side;
+  min-width: 0;
+}
+
+.notesArea {
+  grid-area: notes;
   min-width: 0;
 }
 

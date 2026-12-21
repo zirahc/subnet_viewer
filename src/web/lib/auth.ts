@@ -187,7 +187,7 @@ function setOffer(next: MergeOffer | null): void {
   for (const l of offerListeners) l();
 }
 
-/** After a sign-in: offer the subnets and wallets of this browser's guest config that the account lacks. */
+/** After a sign-in: offer the subnets, wallets and notes of this browser's guest config that the account lacks. */
 function offerGuestMerge(result: AuthResult): void {
   const guest = readGuestConfig();
   const extras = guest ? configExtras(result.config, guest) : null;
@@ -211,7 +211,7 @@ export function useMergeOffer(): MergeOffer | null {
 
 /** "Add 3 subnets and 2 wallets from this browser to your account?" */
 export function mergeOfferText(extras: ConfigExtras): string {
-  return `Add ${countsText(extras.subnets.length, extras.wallets.length)} from this browser to your account?`;
+  return `Add ${countsText(extras.subnets.length, extras.wallets.length, extras.notes.length)} from this browser to your account?`;
 }
 
 /** Adds the offered items to the account (union, account order first, within its limits). Resolves true once saved. */
@@ -219,8 +219,8 @@ export async function acceptMergeOffer(): Promise<boolean> {
   const current = offer;
   if (current === null) return true;
   const limits: ConfigLimits | null = getState().account?.limits ?? null;
-  let added = { subnets: 0, wallets: 0 };
-  let skipped = { subnets: 0, wallets: 0 };
+  let added = { subnets: 0, wallets: 0, notes: 0 };
+  let skipped = { subnets: 0, wallets: 0, notes: 0 };
   const ok = await updateConfig((c) => {
     const r = mergeExtras(c, current.extras, limits);
     added = r.added;
@@ -229,8 +229,8 @@ export async function acceptMergeOffer(): Promise<boolean> {
   });
   if (!ok) return false;
   setOffer(null);
-  const what = countsText(added.subnets, added.wallets);
-  const left = countsText(skipped.subnets, skipped.wallets);
+  const what = countsText(added.subnets, added.wallets, added.notes);
+  const left = countsText(skipped.subnets, skipped.wallets, skipped.notes);
   const leftText = left ? `${left} did not fit within the account limits.` : undefined;
   if (what) toast({ tone: 'success', title: `Added ${what} to your account`, body: leftText });
   else if (leftText) toast({ tone: 'warning', title: 'Nothing was added', body: leftText });

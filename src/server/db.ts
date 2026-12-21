@@ -20,6 +20,8 @@ export const META = {
   lastBlock: 'lastBlock',
   /** ms timestamp from which the transaction index is contiguous (null: nothing indexed yet). */
   indexFromTs: 'indexFromTs',
+  /** First block of that contiguous range (the history fill extends it downward). */
+  indexFromBlock: 'indexFromBlock',
   /** JSON number[]: most recent blocks the indexer gave up on. */
   skippedBlocks: 'skippedBlocks',
   skippedCount: 'skippedCount',
@@ -32,6 +34,10 @@ export const META = {
    * (services/compaction.ts); rows written behind it move it back.
    */
   candlesCompactedTo: 'candlesCompactedTo',
+  /** ms: the latest successful validator scan (services/validators.ts). */
+  validatorsScannedAt: 'validatorsScannedAt',
+  /** Block of that scan. */
+  validatorsBlock: 'validatorsBlock',
 } as const;
 
 /**
@@ -161,6 +167,31 @@ export interface StoredUserConfig {
   userId: number;
   config: unknown;
   updatedAt: number;
+}
+
+/** A validator hotkey seen with a permit by a scan (services/validators.ts). */
+export interface StoredValidator {
+  hotkey: string;
+  coldkey: string;
+  /** First scan that saw it (ms). */
+  firstSeen: number;
+  /**
+   * It was already a validator when tracking (re)started (the first scan, or the first
+   * after a long pause), so firstSeen only bounds when it became one.
+   */
+  baseline: boolean;
+  /** Latest scan that saw it (ms) and its block. */
+  lastSeen: number;
+  lastBlock: number;
+  /** What that scan read (JSON). */
+  data: unknown;
+}
+
+export interface ValidatorSighting {
+  hotkey: string;
+  coldkey: string;
+  /** JSON-serializable scan data. */
+  data: unknown;
 }
 
 // ---------------------------------------------------------------------------
@@ -495,11 +526,21 @@ const SCHEMA_V3 = `
 CREATE INDEX IF NOT EXISTS txs_owner_block ON txs (block DESC, event_index DESC, leg DESC) WHERE is_owner = 1;
 `;
 
+/** Validator registry: every hotkey a scan saw with a validator permit, with when it was first and last seen. */
+const SCHEMA_V4 = `
+CREATE TABLE validators (
+  hotkey TEXT PRIMARY KEY, coldkey TEXT NOT NULL, first_seen INTEGER NOT NULL, baseline INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL, last_block INTEGER NOT NULL, data TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX validators_last_seen ON validators (last_seen);
+`;
+
 /** Migration i brings the schema from version i to i + 1. Append only. */
 const MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [
   (db) => db.exec(SCHEMA_V1),
   (db) => db.exec(SCHEMA_V2),
   (db) => db.exec(SCHEMA_V3),
+  (db) => db.exec(SCHEMA_V4),
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -594,6 +635,7 @@ function prepareStatements(db: DatabaseSync) {
     oldestTx: p('SELECT block, ts FROM txs ORDER BY block LIMIT 1'),
     newestTx: p('SELECT block, ts FROM txs ORDER BY block DESC LIMIT 1'),
     maxTxBlock: p('SELECT MAX(block) AS block FROM txs'),
+    firstTxBlockSince: p('SELECT MIN(block) AS block FROM txs WHERE ts >= ?'),
     countTxs: p('SELECT COUNT(*) AS n FROM txs'),
     pruneTxs: p('DELETE FROM txs WHERE ts < ?'),
     upsertCandle: p(`INSERT OR REPLACE INTO candles (${CANDLE_COLUMNS}) VALUES (${placeholders(16)})`),
@@ -667,6 +709,14 @@ function prepareStatements(db: DatabaseSync) {
     listUserConfigs: p('SELECT user_id, config, updated_at FROM user_configs ORDER BY user_id'),
     setUserConfig: p('INSERT OR REPLACE INTO user_configs (user_id, config, updated_at) VALUES (?, ?, ?)'),
     deleteUserConfig: p('DELETE FROM user_configs WHERE user_id = ?'),
+
+    // first_seen and baseline are set once, when the hotkey first appears
+    upsertValidator: p(`
+      INSERT INTO validators (hotkey, coldkey, first_seen, baseline, last_seen, last_block, data) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (hotkey) DO UPDATE SET
+        coldkey = excluded.coldkey, last_seen = excluded.last_seen, last_block = excluded.last_block, data = excluded.data`),
+    validatorsSince: p('SELECT * FROM validators WHERE last_seen >= ? ORDER BY hotkey'),
+    pruneValidators: p('DELETE FROM validators WHERE last_seen < ?'),
   };
 }
 
@@ -846,6 +896,11 @@ export class Db {
   /** Highest block with stored rows (null when empty). Rows are committed in block order. */
   maxTxBlock(): number | null {
     return numOrNull(this.#s.maxTxBlock.get()?.block);
+  }
+
+  /** Lowest block with a row at or after `ts` (null when none). */
+  firstTxBlockSince(ts: number): number | null {
+    return numOrNull(this.#s.firstTxBlockSince.get(ts)?.block);
   }
 
   /** Deletes rows older than `beforeTs`; returns the number removed. */
@@ -1152,6 +1207,52 @@ export class Db {
 
   deleteUserConfig(userId: number): void {
     this.#s.deleteUserConfig.run(userId);
+  }
+
+  // -------------------------------------------------------------------------
+  // Validators
+  // -------------------------------------------------------------------------
+
+  /**
+   * Records one scan's validators in one transaction: new hotkeys get first_seen = `seenAt`
+   * (flagged `baseline` when tracking just (re)started), known ones their new data.
+   */
+  recordValidators(rows: readonly ValidatorSighting[], seenAt: number, block: number, baseline: boolean): void {
+    this.transaction(() => {
+      for (const r of rows) {
+        this.#s.upsertValidator.run(r.hotkey, r.coldkey, seenAt, baseline ? 1 : 0, seenAt, block, JSON.stringify(r.data));
+      }
+    });
+  }
+
+  /** Validators last seen at or after `ts`, by hotkey. */
+  validatorsSeenSince(ts: number): StoredValidator[] {
+    const out: StoredValidator[] = [];
+    for (const r of this.#s.validatorsSince.all(ts)) {
+      const hotkey = String(r.hotkey);
+      let data: unknown;
+      try {
+        data = JSON.parse(String(r.data)) as unknown;
+      } catch (e) {
+        log.warn(`stored validator ${hotkey} is not valid JSON, skipping it: ${errMsg(e)}`);
+        continue;
+      }
+      out.push({
+        hotkey,
+        coldkey: String(r.coldkey),
+        firstSeen: num(r.first_seen),
+        baseline: num(r.baseline) !== 0,
+        lastSeen: num(r.last_seen),
+        lastBlock: num(r.last_block),
+        data,
+      });
+    }
+    return out;
+  }
+
+  /** Forgets validators last seen before `beforeTs`; returns how many. */
+  pruneValidators(beforeTs: number): number {
+    return Number(this.#s.pruneValidators.run(beforeTs).changes);
   }
 
   // -------------------------------------------------------------------------

@@ -8,8 +8,9 @@ import type { ServerStatus, TxRecord } from '../../shared/types.js';
 import { Bus } from '../bus.js';
 import { parseBlock, type ParseContext, type ParsedBlock } from '../chain/parseBlock.js';
 import { Db, META } from '../db.js';
+import { ValidationError } from './configStore.js';
 import { INDEX_GAPS_META, parseGaps } from './indexGaps.js';
-import { Indexer } from './indexer.js';
+import { HISTORY_SETTING, Indexer, fmtHours, historyOptions } from './indexer.js';
 
 vi.mock('../chain/parseBlock.js', () => ({ parseBlock: vi.fn() }));
 const parseMock = vi.mocked(parseBlock);
@@ -226,6 +227,107 @@ describe('Indexer final feed', () => {
     expect(events.map((e) => e.block)).toEqual([105, 106, 107, 108, 109, 110]);
     expect(db.getMeta(META.skippedCount)).toBeNull();
     expect(parseGaps(db.getMeta(INDEX_GAPS_META))).toEqual([]);
+  });
+});
+
+describe('Indexer history', () => {
+  it('offers the periods within the retention, plus the configured default', () => {
+    expect(historyOptions(14, 2)).toEqual([2, 6, 12, 24, 72, 168]);
+    expect(historyOptions(1, 3)).toEqual([2, 3, 6, 12, 24]);
+    expect(historyOptions(14, 0)).toEqual([2, 6, 12, 24, 72, 168]);
+    expect([fmtHours(0.5), fmtHours(1), fmtHours(2), fmtHours(24), fmtHours(168)]).toEqual(['30 min', '1 hour', '2 hours', '1 day', '7 days']);
+  });
+
+  it('indexes older blocks newest first down to the period, without live events', async () => {
+    const order: number[] = [];
+    parseMock.mockImplementation(async (_api, n, ctx) => {
+      if (n < 105) order.push(n);
+      return parsed(n, ctx);
+    });
+    const { db, bus, indexer, events } = setup({ backfillBlocks: 5, archive: true });
+    const history: number[] = [];
+    bus.on('history', (e) => history.push(...e.txs.map((t) => t.block)));
+    finalize(bus, 110);
+    await until(() => expect(db.getMeta(META.lastBlock)).toBe('110'));
+    expect(indexer.status.history).toMatchObject({ remainingBlocks: 0, state: 'idle' });
+
+    expect(() => indexer.setHistoryHours(5)).toThrow(ValidationError);
+    const set = indexer.setHistoryHours(2);
+    expect(set).toMatchObject({ hours: 2, remainingBlocks: 104, state: 'filling', waitingFor: null });
+    await indexer.fillHistory();
+
+    expect(order.slice(0, 8)).toEqual([104, 103, 102, 101, 100, 99, 98, 97]);
+    expect(history).toHaveLength(104);
+    expect(events.map((e) => e.block)).toEqual([105, 106, 107, 108, 109, 110]);
+    expect(db.queryTxs({ limit: 500 }).txs).toHaveLength(110);
+    expect(db.getMeta(META.indexFromBlock)).toBe('1');
+    expect(Number(db.getMeta(META.indexFromTs))).toBe(tsOf(1));
+    expect(db.getSetting(HISTORY_SETTING)).toEqual({ hours: 2 });
+    expect(indexer.status.history).toMatchObject({ hours: 2, remainingBlocks: 0, state: 'idle', fromTs: tsOf(1), problem: null });
+    expect(indexer.status.history?.rate).toBeGreaterThan(0);
+  });
+
+  it('pauses with a reason when the archive cannot serve old blocks, and resumes after a restart', async () => {
+    let archive = false;
+    parseMock.mockImplementation(async (_api, n, ctx) => {
+      if (n < 105 && !archive) throw new Error('State already discarded for 0x1234');
+      return parsed(n, ctx);
+    });
+    const first = setup({ backfillBlocks: 5, archive: false });
+    finalize(first.bus, 110);
+    await until(() => expect(first.db.getMeta(META.lastBlock)).toBe('110'));
+    first.indexer.setHistoryHours(2);
+    await first.indexer.fillHistory();
+    expect(first.indexer.status.history).toMatchObject({ remainingBlocks: 104, state: 'waiting', waitingFor: 'archive' });
+    expect(first.indexer.status.history?.problem).toContain('archive');
+    expect(first.db.getMeta(META.indexFromBlock)).toBe('105');
+    expect(parseGaps(first.db.getMeta(INDEX_GAPS_META))).toEqual([]);
+    await first.close();
+
+    // the stored period survives a restart; with the archive back, the fill completes
+    archive = true;
+    const second = setup({ backfillBlocks: 5, archive: true, file: first.file });
+    finalize(second.bus, 111);
+    await until(() => expect(second.db.getMeta(META.lastBlock)).toBe('111'));
+    await second.indexer.fillHistory();
+    expect(second.indexer.status.history).toMatchObject({ hours: 2, remainingBlocks: 0 });
+    expect(second.db.getMeta(META.indexFromBlock)).toBe('1');
+  });
+
+  it('a restart after downtime within the period catches up instead of starting over', async () => {
+    parseMock.mockImplementation(async (_api, n, ctx) => parsed(n, ctx));
+    const first = setup({ backfillBlocks: 5, archive: true });
+    finalize(first.bus, 110);
+    await until(() => expect(first.db.getMeta(META.lastBlock)).toBe('110'));
+    first.indexer.setHistoryHours(2);
+    await first.indexer.fillHistory();
+    await first.close();
+
+    const second = setup({ backfillBlocks: 5, archive: true, file: first.file });
+    finalize(second.bus, 300);
+    await until(() => expect(second.db.getMeta(META.lastBlock)).toBe('300'));
+    expect(second.events[0]?.block).toBe(111);
+    expect(second.db.getMeta(META.lastGap)).toBeNull();
+    expect(second.db.getMeta(META.indexFromBlock)).toBe('1');
+  });
+
+  it('derives the start block of an older database from its first row', async () => {
+    parseMock.mockImplementation(async (_api, n, ctx) => parsed(n, ctx));
+    const first = setup({ backfillBlocks: 5, archive: true });
+    finalize(first.bus, 110);
+    await until(() => expect(first.db.getMeta(META.lastBlock)).toBe('110'));
+    await first.close();
+    const legacy = new Db(first.file);
+    legacy.setMeta(META.indexFromBlock, 0);
+    legacy.close();
+
+    const second = setup({ backfillBlocks: 5, archive: true, file: first.file });
+    finalize(second.bus, 111);
+    await until(() => expect(second.db.getMeta(META.lastBlock)).toBe('111'));
+    expect(second.indexer.status.history).toMatchObject({ remainingBlocks: 0 });
+    second.indexer.setHistoryHours(2);
+    await second.indexer.fillHistory();
+    expect(second.db.getMeta(META.indexFromBlock)).toBe('1');
   });
 });
 

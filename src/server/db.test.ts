@@ -688,7 +688,7 @@ describe('schema v2 migration', () => {
     const db = new Db(file);
     try {
       expect(db.getMeta(META.schemaVersion)).toBe(String(SCHEMA_VERSION));
-      expect(SCHEMA_VERSION).toBe(3);
+      expect(SCHEMA_VERSION).toBe(4);
       // the legacy config stays (unused); the legacy alert is gone
       expect(db.getSetting('config')).toEqual({ version: 1 });
       const u = db.insertUser({ username: 'a', usernameKey: 'a', passHash: 'h', createdAt: T0 });
@@ -726,6 +726,36 @@ describe('schema v3: owner index', () => {
       expect(db.queryTxs({ ownerOnly: true }).txs.map((t) => t.id)).toEqual(['1002-1-0', '1000-1-0']);
     } finally {
       raw.close();
+      db.close();
+    }
+  });
+});
+
+describe('schema v4: validator registry', () => {
+  it('keeps first_seen and baseline from the first sighting and updates the rest', () => {
+    const db = new Db(':memory:');
+    try {
+      db.recordValidators([{ hotkey: 'A', coldkey: 'cA', data: { v: 1 } }], 1_000, 10, true);
+      db.recordValidators(
+        [
+          { hotkey: 'A', coldkey: 'cA2', data: { v: 2 } },
+          { hotkey: 'B', coldkey: 'cB', data: { v: 3 } },
+        ],
+        2_000,
+        20,
+        false,
+      );
+      expect(db.validatorsSeenSince(0)).toEqual([
+        { hotkey: 'A', coldkey: 'cA2', firstSeen: 1_000, baseline: true, lastSeen: 2_000, lastBlock: 20, data: { v: 2 } },
+        { hotkey: 'B', coldkey: 'cB', firstSeen: 2_000, baseline: false, lastSeen: 2_000, lastBlock: 20, data: { v: 3 } },
+      ]);
+      db.recordValidators([{ hotkey: 'B', coldkey: 'cB', data: { v: 4 } }], 3_000, 30, true);
+      expect(db.validatorsSeenSince(2_500)).toEqual([
+        { hotkey: 'B', coldkey: 'cB', firstSeen: 2_000, baseline: false, lastSeen: 3_000, lastBlock: 30, data: { v: 4 } },
+      ]);
+      expect(db.pruneValidators(2_500)).toBe(1);
+      expect(db.validatorsSeenSince(0).map((v) => v.hotkey)).toEqual(['B']);
+    } finally {
       db.close();
     }
   });
