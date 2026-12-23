@@ -262,6 +262,7 @@ describe('notes', () => {
           { id: 'a1', netuid: 3, text: 'dup id', createdAt: 20 },
           { netuid: 3, text: '   ', createdAt: 30 },
           { netuid: 4, text: 'no times' },
+          { id: 'g1', netuid: null, text: 'general', createdAt: 40 },
         ],
       },
       99,
@@ -271,12 +272,15 @@ describe('notes', () => {
       [64, 'first'],
       [3, 'dup id'],
       [4, 'no times'],
+      [null, 'general'],
     ]);
     expect(notes[0]).toMatchObject({ id: 'a1', createdAt: 10, updatedAt: 10 });
     expect(notes[1].id).not.toBe('a1');
     expect(notes[2]).toMatchObject({ createdAt: 99, updatedAt: 99 });
     expect(normalizeConfig({}, 1).notes).toEqual([]);
     rejects({ notes: [{ netuid: 70_000, text: 'x' }] }, 'notes[0].netuid');
+    rejects({ notes: [{ netuid: '1', text: 'x' }] }, 'notes[0].netuid');
+    rejects({ notes: [{ text: 'no subnet given' }] }, 'notes[0].netuid must be an integer from 0 to 65535, or null for a general note');
     rejects({ notes: [{ netuid: 1, text: 5 }] }, 'notes[0].text must be a string');
     rejects({ notes: [{ id: 'bad id!', netuid: 1, text: 'x' }] }, 'notes[0].id');
     rejects({ notes: Array.from({ length: LIMITS.notes + 1 }, () => ({ netuid: 1, text: 'x' })) }, `at most ${LIMITS.notes}`);

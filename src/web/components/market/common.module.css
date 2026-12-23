@@ -64,7 +64,8 @@
 .undoSlot {
   position: fixed;
   bottom: 16px;
-  left: 50%;
+  /* The centre of the page, left of the notes panel when it is docked. */
+  left: calc((100% - var(--notes-room, 0px)) / 2);
   z-index: 850;
   transform: translateX(-50%);
   width: max-content;

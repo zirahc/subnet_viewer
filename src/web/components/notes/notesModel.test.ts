@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import type { AppConfig, SubnetNote } from '../../../shared/types';
 import { configExtras, countsText, isAppConfig, mergeExtras } from '../../lib/configModel';
 import {
+  allNotes,
   cleanNote,
   newNoteId,
   noteLength,
   noteProblem,
+  noteScope,
   notesFor,
   withNoteAdded,
   withNoteEdited,
@@ -13,7 +15,7 @@ import {
   withNoteRestored,
 } from './notesModel';
 
-const note = (id: string, netuid: number, createdAt: number, text = id): SubnetNote => ({ id, netuid, text, createdAt, updatedAt: createdAt });
+const note = (id: string, netuid: number | null, createdAt: number, text = id): SubnetNote => ({ id, netuid, text, createdAt, updatedAt: createdAt });
 
 function config(notes?: SubnetNote[]): AppConfig {
   return {
@@ -60,6 +62,16 @@ describe('notes in the config', () => {
     expect(notesFor(notes, 9)).toEqual([]);
   });
 
+  it('keeps general notes apart from subnet notes, and lists all newest first', () => {
+    const notes = [note('a', 64, 1), note('g1', null, 2), note('c', 0, 3), note('g2', null, 3)];
+    expect(notesFor(notes, null).map((n) => n.id)).toEqual(['g2', 'g1']);
+    expect(notesFor(notes, 0).map((n) => n.id)).toEqual(['c']);
+    expect(allNotes(notes).map((n) => n.id)).toEqual(['g2', 'c', 'g1', 'a']);
+    expect(notes.map((n) => n.id)).toEqual(['a', 'g1', 'c', 'g2']);
+    expect(noteScope(null)).toBe('General');
+    expect(noteScope(0)).toBe('SN0');
+  });
+
   it('adds, edits, removes and restores', () => {
     const c0 = config();
     const c1 = withNoteAdded(c0, note('a', 64, 1, 'one'));
@@ -85,6 +97,8 @@ describe('notes in the config', () => {
   it('accepts configs with and without notes, and rejects malformed ones', () => {
     expect(isAppConfig(config())).toBe(true);
     expect(isAppConfig(config([note('a', 1, 1)]))).toBe(true);
+    expect(isAppConfig(config([note('a', null, 1)]))).toBe(true);
+    expect(isAppConfig({ ...config(), notes: [{ ...note('a', 1, 1), netuid: '1' }] })).toBe(false);
     expect(isAppConfig({ ...config(), notes: [{ id: 'a', netuid: 1, text: 'x' }] })).toBe(false);
     expect(isAppConfig({ ...config(), notes: 'x' })).toBe(false);
   });

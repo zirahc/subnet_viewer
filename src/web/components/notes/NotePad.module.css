@@ -239,3 +239,18 @@
 .undo > span {
   flex: 1 1 auto;
 }
+
+/* What a note is about, in lists that mix subnets (the notes panel's "All"). */
+.scope {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.scopeChip {
+  max-width: 55%;
+}

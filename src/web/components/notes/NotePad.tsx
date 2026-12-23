@@ -6,6 +6,9 @@
  * - variant "card": a section of the dashboard card. Closed, it shows the latest
  *   note; "Write" opens the editor and every note.
  * - variant "page": a card on the subnet page, always open.
+ *
+ * The parts (Composer, NoteList, UndoLine, useNotes, useUndoableDelete) also make
+ * the notes panel, where netuid null means a general note.
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
@@ -15,6 +18,7 @@ import { fmtNum, fmtTimestamp } from '../../lib/format';
 import { selectIsGuest, updateConfig, useStore } from '../../lib/store';
 import type { AppState } from '../../lib/store';
 import { IconEdit, IconPlus, IconTrash, IconX } from '../icons';
+import { SubnetChip } from '../SubnetChip';
 import { Age, Button, Card, cx, IconButton, Kbd } from '../ui';
 import css from './NotePad.module.css';
 import {
@@ -37,10 +41,10 @@ const COUNTER_FROM = 0.8;
 
 const selectConfig = (s: AppState): AppConfig | null => s.config;
 
-/** Unsaved text per subnet, kept while the page is open (a closed card or a re-render keeps it). */
-const drafts = new Map<number, string>();
+/** Unsaved text per subnet (null: a general note), kept while the page is open (a closed card or panel keeps it). */
+const drafts = new Map<number | null, string>();
 
-export function addNote(netuid: number, text: string): Promise<boolean> {
+export function addNote(netuid: number | null, text: string): Promise<boolean> {
   const now = Date.now();
   const note: SubnetNote = { id: newNoteId(), netuid, text: cleanNote(text), createdAt: now, updatedAt: now };
   return updateConfig((c) => withNoteAdded(c, note));
@@ -50,7 +54,8 @@ export function editNote(id: string, text: string): Promise<boolean> {
   return updateConfig((c) => withNoteEdited(c, id, text, Date.now()));
 }
 
-function useSubnetNotes(netuid: number): { notes: SubnetNote[]; ready: boolean } {
+/** The notes of one subnet, or the general ones (null), newest first; ready once the config is loaded. */
+export function useNotes(netuid: number | null): { notes: SubnetNote[]; ready: boolean } {
   const config = useStore(selectConfig);
   const all = notesOf(config);
   const notes = useMemo(() => notesFor(all, netuid), [all, netuid]);
@@ -58,7 +63,7 @@ function useSubnetNotes(netuid: number): { notes: SubnetNote[]; ready: boolean }
 }
 
 /** Deleted note with an undo window. */
-function useUndoableDelete(): { removed: RemovedNote | null; remove: (id: string) => void; undo: () => void; dismiss: () => void } {
+export function useUndoableDelete(): { removed: RemovedNote | null; remove: (id: string) => void; undo: () => void; dismiss: () => void } {
   const [removed, setRemoved] = useState<RemovedNote | null>(null);
   useEffect(() => {
     if (removed === null) return;
@@ -91,7 +96,7 @@ export function NotePad({ netuid, variant }: { netuid: number; variant: 'card' |
 }
 
 function PageNotes({ netuid }: { netuid: number }) {
-  const { notes, ready } = useSubnetNotes(netuid);
+  const { notes, ready } = useNotes(netuid);
   const guest = useStore(selectIsGuest);
   const del = useUndoableDelete();
   return (
@@ -114,7 +119,7 @@ function PageNotes({ netuid }: { netuid: number }) {
 }
 
 function CardNotes({ netuid }: { netuid: number }) {
-  const { notes, ready } = useSubnetNotes(netuid);
+  const { notes, ready } = useNotes(netuid);
   const [open, setOpen] = useState(false);
   const del = useUndoableDelete();
   const bodyId = useId();
@@ -158,7 +163,7 @@ function CardNotes({ netuid }: { netuid: number }) {
   );
 }
 
-function Composer({ netuid, rows, autoFocus, disabled }: { netuid: number; rows: number; autoFocus?: boolean; disabled?: boolean }) {
+export function Composer({ netuid, rows, autoFocus, disabled }: { netuid: number | null; rows: number; autoFocus?: boolean; disabled?: boolean }) {
   const [text, setTextState] = useState(() => drafts.get(netuid) ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -204,8 +209,8 @@ function Composer({ netuid, rows, autoFocus, disabled }: { netuid: number; rows:
         className={cx(css.textarea, (error !== null || length > NOTE_MAX_CHARS) && css.invalid)}
         rows={rows}
         value={text}
-        placeholder={`Write a note about SN${netuid}…`}
-        aria-label={`New note on SN${netuid}`}
+        placeholder={netuid === null ? 'Write a note…' : `Write a note about SN${netuid}…`}
+        aria-label={netuid === null ? 'New note' : `New note on SN${netuid}`}
         aria-describedby={hintId}
         aria-invalid={error !== null || length > NOTE_MAX_CHARS || undefined}
         disabled={disabled}
@@ -240,17 +245,28 @@ function submitOnModEnter(e: ReactKeyboardEvent<HTMLTextAreaElement>, run: () =>
   }
 }
 
-function NoteList({ notes, onDelete, className }: { notes: readonly SubnetNote[]; onDelete: (id: string) => void; className?: string }) {
+/** `showScope`: each note says what it is about (its subnet, or "General"). */
+export function NoteList({
+  notes,
+  onDelete,
+  showScope = false,
+  className,
+}: {
+  notes: readonly SubnetNote[];
+  onDelete: (id: string) => void;
+  showScope?: boolean;
+  className?: string;
+}) {
   return (
     <ul className={cx(css.list, className)}>
       {notes.map((n) => (
-        <NoteItem key={n.id} note={n} onDelete={onDelete} />
+        <NoteItem key={n.id} note={n} onDelete={onDelete} showScope={showScope} />
       ))}
     </ul>
   );
 }
 
-function NoteItem({ note, onDelete }: { note: SubnetNote; onDelete: (id: string) => void }) {
+function NoteItem({ note, onDelete, showScope }: { note: SubnetNote; onDelete: (id: string) => void; showScope: boolean }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(note.text);
   const [busy, setBusy] = useState(false);
@@ -331,6 +347,8 @@ function NoteItem({ note, onDelete }: { note: SubnetNote; onDelete: (id: string)
       )}
       {!editing && (
         <div className={css.meta}>
+          {showScope &&
+            (note.netuid === null ? <span className={css.scope}>General</span> : <SubnetChip netuid={note.netuid} size="sm" className={css.scopeChip} />)}
           <Age ts={note.createdAt} suffix />
           {edited && <span title={`Edited ${fmtTimestamp(note.updatedAt)}`}>· edited</span>}
           <span className={css.actions}>
@@ -343,7 +361,7 @@ function NoteItem({ note, onDelete }: { note: SubnetNote; onDelete: (id: string)
   );
 }
 
-function UndoLine({ removed, undo, dismiss }: { removed: RemovedNote | null; undo: () => void; dismiss: () => void }) {
+export function UndoLine({ removed, undo, dismiss }: { removed: RemovedNote | null; undo: () => void; dismiss: () => void }) {
   if (removed === null) return null;
   return (
     <div className={css.undo} role="status">

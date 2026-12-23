@@ -1,8 +1,8 @@
 /**
  * App shell: skip link, top bar, ticker, connection and warm-up banners, the
  * offer to bring a guest's browser setup into the account after a sign-in,
- * the routed page inside an error boundary, toasts, the command palette and
- * the document title ("(3) SN64 · Subnet Viewer").
+ * the routed page inside an error boundary, the notes panel, toasts, the
+ * command palette and the document title ("(3) SN64 · Subnet Viewer").
  */
 import { Component, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode, RefObject } from 'react';
@@ -16,6 +16,8 @@ import { selectUser, useStore } from '../lib/store';
 import { reconnectNow } from '../lib/stream';
 import { CommandPalette, openCommandPalette } from './CommandPalette';
 import { IconX } from './icons';
+import { NotesPanel } from './notes/NotesPanel';
+import { useNotesPanel } from './notes/notesPanelState';
 import { TickerTape } from './TickerTape';
 import { Toasts } from './Toasts';
 import { TopBar } from './TopBar';
@@ -31,6 +33,7 @@ export function Layout({ children }: { children: ReactNode }) {
   const head = useRef<HTMLDivElement>(null);
   const shownPath = useRef(path);
   useAppHeadHeight(head);
+  const notesOpen = useNotesPanel().open;
 
   useEffect(() => {
     if (path === shownPath.current) return;
@@ -41,7 +44,7 @@ export function Layout({ children }: { children: ReactNode }) {
   }, [path]);
 
   return (
-    <div className="app">
+    <div className={notesOpen ? 'app has-notes-panel' : 'app'}>
       <a
         href="#main"
         className="skip-link"
@@ -56,11 +59,15 @@ export function Layout({ children }: { children: ReactNode }) {
         <TopBar onOpenPalette={() => openCommandPalette()} />
         <TickerTape />
       </div>
-      <StatusBanner />
-      <MergeBanner />
-      <main id="main" ref={main} className="main" tabIndex={-1}>
-        <ErrorBoundary resetKey={path}>{children}</ErrorBoundary>
-      </main>
+      {/* Banners and page: they make room for the notes panel on wide screens (base.css). */}
+      <div className="app-body">
+        <StatusBanner />
+        <MergeBanner />
+        <main id="main" ref={main} className="main" tabIndex={-1}>
+          <ErrorBoundary resetKey={path}>{children}</ErrorBoundary>
+        </main>
+      </div>
+      <NotesPanel />
       <Toasts />
       <CommandPalette />
       <TitleSync />

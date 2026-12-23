@@ -1,8 +1,9 @@
 /**
  * Top bar: brand, primary navigation, command-palette trigger, TAO/USD, the
- * live block pill (best / finalized and connection state), the alerts bell
- * with its recent-alerts menu (guests get none: the menu invites them to sign
- * in), the 3-state theme toggle, settings and the account control.
+ * live block pill (best / finalized and connection state), the notes panel
+ * button, the alerts bell with its recent-alerts menu (guests get none: the
+ * menu invites them to sign in), the 3-state theme toggle, settings and the
+ * account control.
  */
 import { useEffect, useRef, useState } from 'react';
 import type { ComponentType } from 'react';
@@ -17,6 +18,7 @@ import { reconnectNow } from '../lib/stream';
 import { cycleThemeMode, useThemeMode } from '../lib/theme';
 import type { ThemeMode } from '../lib/theme';
 import { AccountControl } from './account/AccountMenu';
+import { NOTES_PANEL_ID, NOTES_TOGGLE_ID, toggleNotesPanel, useNotesPanel } from './notes/notesPanelState';
 import type { IconProps } from './icons';
 import {
   IconActivity,
@@ -26,6 +28,7 @@ import {
   IconList,
   IconMonitor,
   IconMoon,
+  IconNotes,
   IconSearch,
   IconSliders,
   IconStar,
@@ -98,6 +101,7 @@ export function TopBar({ onOpenPalette }: { onOpenPalette: () => void }) {
           </button>
           <TaoPrice />
           <BlockPill />
+          <NotesToggle />
           <AlertsBell />
           <span className="topbar-theme">
             <ThemeToggle />
@@ -202,6 +206,22 @@ function BlockPill() {
         {lag !== null && <span className="pill-fin">fin −{lag}</span>}
       </button>
     </Tooltip>
+  );
+}
+
+/** Opens and closes the notes panel (also the "n" key). */
+function NotesToggle() {
+  const open = useNotesPanel().open;
+  return (
+    <IconButton
+      id={NOTES_TOGGLE_ID}
+      label="Notes"
+      icon={<IconNotes />}
+      pressed={open}
+      aria-controls={open ? NOTES_PANEL_ID : undefined}
+      aria-keyshortcuts="N"
+      onClick={toggleNotesPanel}
+    />
   );
 }
 

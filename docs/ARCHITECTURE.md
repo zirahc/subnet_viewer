@@ -221,7 +221,7 @@ Meta keys include `lastBlock`, `indexFromBlock` / `indexFromTs` (where the conti
 ### services/configStore.ts: `class ConfigStore`
 - `get(): AppConfig`.
 - `replace(input: unknown): AppConfig` validates and normalizes a whole AppConfig. It clamps numbers, de-duplicates the watchlist, validates SS58 addresses and caps list sizes. It throws a `ValidationError` with a message on bad input, persists the result and emits `config`.
-- **Notes** (`AppConfig.notes`, `SubnetNote { id, netuid, text, createdAt, updatedAt }`). Text is cleaned by `cleanNoteText`: line breaks are kept, other control characters dropped, the text trimmed and cut to `NOTE_MAX_CHARS` (1,000 code points). Empty notes are dropped and duplicate ids replaced. The server always returns `notes`; a PUT without the field keeps the stored notes, so a client that does not know about notes cannot erase them.
+- **Notes** (`AppConfig.notes`, `SubnetNote { id, netuid, text, createdAt, updatedAt }`). `netuid` is null for a general note (the notes panel); anything else must be a netuid. Text is cleaned by `cleanNoteText`: line breaks are kept, other control characters dropped, the text trimmed and cut to `NOTE_MAX_CHARS` (1,000 code points). Empty notes are dropped and duplicate ids replaced. The server always returns `notes`; a PUT without the field keeps the stored notes, so a client that does not know about notes cannot erase them.
 - **Defaults on an empty DB:**
   - watchlist from `DEFAULT_WATCHLIST`, or `[64, 51, 4, 8, 120, 3]` when unset; wallets from `DEFAULT_WALLETS`.
   - largeTx: `{ enabled: true, scope: 'watchlist', minTao: 25, minPoolPct: 0.005, push: true }`; whaleTao: 50.
@@ -393,7 +393,9 @@ Decided by the owner (do not change): no mandatory site password; guests browse 
 | `/alerts` | Alerts | history, rules editor, price levels, channel status and test |
 | `/settings` | Settings | theme, colors, currency, density, export/import config, activity-history period and fill progress, server status |
 
-**Global UI.** A top bar with the brand, navigation, a command-palette trigger (Ctrl/⌘+K: jump to a subnet by number or name, or open an address), a live block and connection pill, TAO/USD, an alerts bell with an unread count, and a theme toggle. Under it, a ticker tape of the watchlist prices; it is static when `prefers-reduced-motion` is set. Toasts show alerts.
+**Global UI.** A top bar with the brand, navigation, a command-palette trigger (Ctrl/⌘+K: jump to a subnet by number or name, or open an address), a live block and connection pill, TAO/USD, the notes button, an alerts bell with an unread count, and a theme toggle. Under it, a ticker tape of the watchlist prices; it is static when `prefers-reduced-motion` is set. Toasts show alerts.
+
+**Notes panel** (`components/notes/NotesPanel.tsx`, state in `notesPanelState.ts`). A side panel docked at the right under the header, opened from the top bar, the `n` key or the command palette. It shows general notes (`netuid` null) with a composer, or **All** notes with each one's subnet. It stays open across pages and reloads, per tab (`sessionStorage`). From 1280 px the banners and the page make room for it (`.app.has-notes-panel` sets `--notes-room`, the padding of `.app-body`; toasts and bottom snackbars move left with it). Narrower, it covers the right side of the page, and on phones the whole width. Escape closes it from the inside (an open note editor takes Escape first).
 
 **Dataviz rules.** These are mandatory. They come from the dataviz skill; the reference files are under the skill's base directory.
 

@@ -274,9 +274,29 @@ table {
 /* ------------------------------------------------------------------------ */
 
 .app {
+  /*
+   * Notes panel (NotesPanel), docked at the right. From 1280px the banners and
+   * the page make room for it (--notes-room); narrower, it covers their right side.
+   */
+  --notes-w: min(380px, 100vw);
+  --notes-room: 0px;
   display: flex;
   flex-direction: column;
   min-height: 100dvh;
+}
+
+@media (min-width: 1280px) {
+  .app.has-notes-panel {
+    --notes-room: var(--notes-w);
+  }
+}
+
+.app-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding-right: var(--notes-room);
 }
 
 .main {
@@ -2189,7 +2209,7 @@ table {
 
 .toasts {
   position: fixed;
-  right: 16px;
+  right: calc(16px + var(--notes-room));
   bottom: 16px;
   z-index: 900;
   display: flex;

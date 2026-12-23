@@ -16,7 +16,7 @@ export const LIMITS = {
   watchlist: 64,
   wallets: 50,
   priceLevels: 50,
-  /** Notes on subnets (the notepad), each up to NOTE_MAX_CHARS characters. */
+  /** Notes, on subnets and general ones together, each up to NOTE_MAX_CHARS characters. */
   notes: 200,
   noteChars: 280,
   labelChars: 64,
@@ -241,6 +241,13 @@ function noteTime(o: Obj, key: string, def: number, path: string): number {
   return Math.max(0, Math.round(finiteNumber(v, `${path}.${key}`)));
 }
 
+/** A note's subnet: a netuid, or null for a general note (one about no subnet). */
+function noteNetuid(v: unknown, path: string): number | null {
+  if (v === null) return null;
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > 65_535) fail(path, 'must be an integer from 0 to 65535, or null for a general note');
+  return v;
+}
+
 /** Notes: ids made unique (a missing or repeated id gets a new one), empty notes dropped. */
 function subnetNotes(v: unknown, now: number): SubnetNote[] {
   const out: SubnetNote[] = [];
@@ -250,7 +257,7 @@ function subnetNotes(v: unknown, now: number): SubnetNote[] {
     const o = obj(raw, p);
     let id = typeof o.id === 'string' && LEVEL_ID.test(o.id) ? o.id : null;
     if (o.id !== undefined && o.id !== null && id === null) fail(`${p}.id`, 'must be 1-64 letters, digits, "-" or "_"');
-    const n = netuid(o.netuid, `${p}.netuid`);
+    const n = noteNetuid(o.netuid, `${p}.netuid`);
     if (typeof o.text !== 'string') fail(`${p}.text`, 'must be a string');
     const text = cleanNoteText(o.text);
     if (text === '') return;

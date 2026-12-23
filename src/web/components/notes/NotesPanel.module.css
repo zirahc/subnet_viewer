@@ -1,0 +1,95 @@
+/*
+ * Notes panel, docked at the right under the app header. --notes-w and the room
+ * the page makes for it (from 1280px) are set on .app in base.css.
+ */
+
+.panel {
+  position: fixed;
+  top: var(--app-head-h);
+  right: 0;
+  bottom: 0;
+  /* Under the app header (30), so its menus open over the panel. */
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  width: var(--notes-w);
+  border-left: 1px solid var(--border);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-pop);
+}
+
+.panel:focus {
+  outline: none;
+}
+
+/* The header scrolls away below 1024px: the panel then runs from the top of the screen. */
+@media (max-width: 1023px) {
+  .panel {
+    z-index: 40;
+  }
+}
+
+@media (min-width: 1280px) {
+  /* The page makes room for it: no shadow over the content. */
+  .panel {
+    box-shadow: none;
+  }
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 10px 10px 6px var(--card-pad);
+}
+
+.title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--text-1);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 var(--card-pad) 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.where {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.seg {
+  align-self: flex-start;
+}
+
+.count {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+  padding: var(--space-3) var(--card-pad) var(--space-5);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.empty {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+}

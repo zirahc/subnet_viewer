@@ -142,6 +142,14 @@ export const IconEdit = (p: IconProps) => (
   </Svg>
 );
 
+/** A notepad: binding rings on top, ruled lines. */
+export const IconNotes = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="5" y="4" width="14" height="17" rx="2" />
+    <path d="M9 2.5v3M15 2.5v3M9 10.5h6M9 14.5h6M9 18h3" />
+  </Svg>
+);
+
 export const IconStar = (p: IconProps) => (
   <Svg {...p}>
     <path d="M12 3.5 14.35 9.26 20.56 9.72 15.8 13.74 17.29 19.78 12 16.5 6.71 19.78 8.2 13.74 3.44 9.72 9.65 9.26z" />

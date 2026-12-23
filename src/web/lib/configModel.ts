@@ -42,7 +42,15 @@ function isLevel(v: unknown): v is PriceLevelRule {
 }
 
 function isNote(v: unknown): v is SubnetNote {
-  return isObject(v) && typeof v.id === 'string' && v.id !== '' && isNetuid(v.netuid) && typeof v.text === 'string' && isNum(v.createdAt) && isNum(v.updatedAt);
+  return (
+    isObject(v) &&
+    typeof v.id === 'string' &&
+    v.id !== '' &&
+    (v.netuid === null || isNetuid(v.netuid)) &&
+    typeof v.text === 'string' &&
+    isNum(v.createdAt) &&
+    isNum(v.updatedAt)
+  );
 }
 
 /** Every alert section with each field the app reads, by type. */

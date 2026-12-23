@@ -1,7 +1,7 @@
 /**
  * Command palette (Ctrl/⌘+K or "/"): jump to a subnet by number, name or
  * symbol, open any SS58 address, reach tracked wallets and pages, and run quick
- * actions (watchlist, wallet tracking, theme, currency, ticker, density).
+ * actions (watchlist, wallet tracking, notes panel, theme, currency, ticker, density).
  * Anything can open it, prefilled, with openCommandPalette(query).
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -19,6 +19,7 @@ import { addToWatchlist, markAlertsRead, removeFromWatchlist, updateConfig, useS
 import { setThemeMode, useThemeMode } from '../lib/theme';
 import type { ThemeMode } from '../lib/theme';
 import type { IconProps } from './icons';
+import { openNotesPanel, setNotesPanel, useNotesPanel } from './notes/notesPanelState';
 import {
   IconActivity,
   IconBell,
@@ -29,6 +30,7 @@ import {
   IconList,
   IconMonitor,
   IconMoon,
+  IconNotes,
   IconPlus,
   IconSearch,
   IconSliders,
@@ -117,6 +119,7 @@ interface PaletteData {
   prefs: Prefs;
   theme: ThemeMode;
   unread: number;
+  notesOpen: boolean;
   navigate: (to: string) => void;
 }
 
@@ -308,6 +311,15 @@ const THEME_ITEMS: ReadonlyArray<{ mode: ThemeMode; label: string; icon: Compone
 
 function preferenceCommands(q: string, d: PaletteData): Command[] {
   const defs: Array<{ id: string; label: string; keywords: string; icon: ReactNode; meta?: ReactNode; run: () => void }> = [
+    {
+      id: 'notes',
+      label: d.notesOpen ? 'Close the notes panel' : 'Open notes',
+      keywords: 'notes notepad memo write scratchpad general panel',
+      icon: <IconNotes />,
+      meta: <Kbd>N</Kbd>,
+      // After the palette has closed: a modal dialog keeps focus from reaching the panel while it is open.
+      run: () => (d.notesOpen ? setNotesPanel({ open: false }) : void window.setTimeout(() => openNotesPanel(), 0)),
+    },
     ...THEME_ITEMS.map((t) => ({
       id: `theme-${t.mode}`,
       label: t.label,
@@ -413,12 +425,13 @@ function PaletteBody({
   const prefs = usePrefs();
   const theme = useThemeMode();
   const unread = useStore((s) => s.unreadAlerts);
+  const notesOpen = useNotesPanel().open;
   const baseId = useId();
   const listRef = useRef<HTMLDivElement>(null);
 
   const groups = useMemo(
-    () => buildGroups({ query, subnets, watchlist, wallets, owners, prefs, theme, unread, navigate }),
-    [query, subnets, watchlist, wallets, owners, prefs, theme, unread, navigate],
+    () => buildGroups({ query, subnets, watchlist, wallets, owners, prefs, theme, unread, notesOpen, navigate }),
+    [query, subnets, watchlist, wallets, owners, prefs, theme, unread, notesOpen, navigate],
   );
   const flat = useMemo(() => groups.flatMap((g) => g.items), [groups]);
 

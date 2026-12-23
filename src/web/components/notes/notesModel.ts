@@ -1,6 +1,7 @@
 /**
- * Notes on subnets (the notepad on dashboard cards and the subnet page). They
- * live in AppConfig.notes, so they are saved like the watchlist: on the server
+ * Notes on subnets (the notepad on dashboard cards and the subnet page) and
+ * general notes (netuid null, the notes panel on every page). They live in
+ * AppConfig.notes, so they are saved like the watchlist: on the server
  * for an account, in this browser for a guest. Pure.
  */
 import type { AppConfig, SubnetNote } from '../../../shared/types';
@@ -42,9 +43,21 @@ export function newNoteId(random: (bytes: Uint8Array<ArrayBuffer>) => Uint8Array
   return out;
 }
 
-/** The subnet's notes, newest first. */
-export function notesFor(notes: readonly SubnetNote[], netuid: number): SubnetNote[] {
-  return notes.filter((n) => n.netuid === netuid).sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+const newestFirst = (a: SubnetNote, b: SubnetNote): number => b.createdAt - a.createdAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+
+/** The subnet's notes (null: the general notes, on no subnet), newest first. */
+export function notesFor(notes: readonly SubnetNote[], netuid: number | null): SubnetNote[] {
+  return notes.filter((n) => n.netuid === netuid).sort(newestFirst);
+}
+
+/** Every note, general and on subnets, newest first. */
+export function allNotes(notes: readonly SubnetNote[]): SubnetNote[] {
+  return [...notes].sort(newestFirst);
+}
+
+/** "SN64" or "General": what a note is about. */
+export function noteScope(netuid: number | null): string {
+  return netuid === null ? 'General' : `SN${netuid}`;
 }
 
 export function withNoteAdded(c: AppConfig, note: SubnetNote): AppConfig {

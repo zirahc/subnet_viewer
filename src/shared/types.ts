@@ -637,11 +637,15 @@ export interface AlertSettings {
 /** Longest note, in characters (code points). */
 export const NOTE_MAX_CHARS = 1_000;
 
-/** A note the user saved on a subnet (dashboard card and subnet page). */
+/**
+ * A note the user saved: on a subnet (dashboard card and subnet page), or a
+ * general one that belongs to no subnet (the notes panel, open on every page).
+ */
 export interface SubnetNote {
   /** 1-64 of A-Z a-z 0-9 _ -, made by the browser; unique within the config. */
   id: string;
-  netuid: number;
+  /** The subnet the note is about; null for a general note. */
+  netuid: number | null;
   /** 1 to NOTE_MAX_CHARS characters; line breaks are kept. */
   text: string;
   createdAt: number;
@@ -655,7 +659,7 @@ export interface AppConfig {
   wallets: TrackedWallet[];
   alerts: AlertSettings;
   /**
-   * Notes on subnets, oldest first. The server always returns the list; configs
+   * Notes on subnets and general notes, oldest first. The server always returns the list; configs
    * saved before notes existed (backups, a guest's browser copy) have none. A PUT
    * without it keeps the stored notes.
    */

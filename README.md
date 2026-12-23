@@ -33,13 +33,13 @@ It reads the Bittensor chain (finney) directly. It needs no API keys, holds no k
 
 They appear in the app (toast, bell, optional desktop notification and sound) and can be pushed to your own **Telegram** chat (one click: Connect Telegram opens the server's bot) and/or your own **Discord** webhook.
 
-**Notes.** Write private notes on any subnet, from its dashboard card or its page, and edit or delete them any time (a deleted note can be undone for 10 seconds). A guest's notes stay in their browser; an account saves them with its setup, up to 200 notes of 1,000 characters each.
+**Notes.** Write private notes on any subnet, from its dashboard card or its page, and edit or delete them any time (a deleted note can be undone for 10 seconds). The **notes panel** (the notepad button in the top bar, or the **N** key) holds general notes that belong to no subnet. It stays open beside every page, like a browser extension's side panel, and its **All** view lists every note with its subnet. A guest's notes stay in their browser; an account saves them with its setup, up to 200 notes of 1,000 characters each.
 
 **Activity history.** The server indexes every trade from when it starts. **Settings → Activity history** sets how far back the index reaches: 2, 6, 12 or 24 hours, 3 or 7 days (no longer than `TX_RETENTION_DAYS`). Older blocks are read back from the archive node in the background, newest first, at roughly 8 minutes per day of history; live blocks always come first. The period is one setting for the whole server, and any signed-in user can change it. A shorter period deletes nothing. After a restart or deploy, blocks missed within the period are read back as well.
 
 **Other features:**
 - Light and dark themes, plus a colorblind mode (blue/orange instead of green/red).
-- Ctrl/⌘ K command palette: jump to a subnet, paste an address, or add subnets.
+- Ctrl/⌘ K command palette: jump to a subnet, paste an address, add subnets, or open the notes panel.
 - A ticker strip.
 - Deep links to taostats and TaoMarketCap from every subnet, address, block and transaction.
 
